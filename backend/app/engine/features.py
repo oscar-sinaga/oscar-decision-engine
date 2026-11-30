@@ -49,9 +49,22 @@ PAYLOAD_FEATURES: dict[str, str] = {
 # Derived features computed by CALCULATION steps (code -> description).
 DERIVED_FEATURES: dict[str, str] = {
     "loan.ltv": "requested_amount / appraisal_value",
-    "vehicle.age_years": "current year - vehicle.year (at execution time)",
+    "vehicle.age_years": "reference year - vehicle.year",
     "affordability.estimated_installment": "requested_amount / requested_tenor_months",
     "affordability.dti": "(existing_obligation + estimated_installment) / monthly_income",
+}
+
+DERIVED_INPUTS: dict[str, tuple[str, ...]] = {
+    "loan.ltv": ("loan.requested_amount", "vehicle.appraisal_value"),
+    "vehicle.age_years": ("vehicle.year",),
+    "affordability.estimated_installment": ("loan.requested_amount", "loan.requested_tenor_months"),
+    "affordability.dti": (
+        "applicant.monthly_income",
+        "applicant.existing_monthly_obligation",
+        "affordability.estimated_installment",
+        "loan.requested_amount",
+        "loan.requested_tenor_months",
+    ),
 }
 
 # Features produced by scorecard steps.
@@ -99,28 +112,35 @@ def compute_derived_feature(code: str, features: FeatureMap, *, now: datetime | 
     if code == "loan.ltv":
         amount = _as_number(features.get("loan.requested_amount"))
         appraisal = _as_number(features.get("vehicle.appraisal_value"))
-        if amount is None or appraisal is None or appraisal <= 0:
+        if amount is None or amount <= 0 or appraisal is None or appraisal <= 0:
             return None
         return round(amount / appraisal, 6)
     if code == "vehicle.age_years":
         year = _as_number(features.get("vehicle.year"))
-        if year is None:
-            return None
         current_year = (now or datetime.now(UTC)).year
+        if year is None or not 0 < year <= current_year or year != int(year):
+            return None
         return int(current_year - int(year))
     if code == "affordability.estimated_installment":
         amount = _as_number(features.get("loan.requested_amount"))
         tenor = _as_number(features.get("loan.requested_tenor_months"))
-        if amount is None or tenor is None or tenor <= 0:
+        if amount is None or amount <= 0 or tenor is None or tenor <= 0 or tenor != int(tenor):
             return None
         return round(amount / tenor, 2)
     if code == "affordability.dti":
         income = _as_number(features.get("applicant.monthly_income"))
-        obligation = _as_number(features.get("applicant.existing_monthly_obligation")) or 0.0
+        raw_obligation = features.get("applicant.existing_monthly_obligation")
+        obligation = _as_number(raw_obligation) if raw_obligation is not None else 0.0
         installment = _as_number(features.get("affordability.estimated_installment"))
         if installment is None:
             installment = compute_derived_feature("affordability.estimated_installment", features)
-        if income is None or income <= 0 or installment is None:
+        if (
+            income is None
+            or income <= 0
+            or obligation is None
+            or obligation < 0
+            or installment is None
+        ):
             return None
         return round((obligation + float(installment)) / income, 6)
     raise KeyError(f"Unknown derived feature: {code}")

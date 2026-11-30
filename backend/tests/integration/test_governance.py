@@ -3,6 +3,7 @@
 import uuid
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
 
 from tests.conftest import login
@@ -44,6 +45,64 @@ async def test_maker_cannot_approve_own_change(db_client: AsyncClient) -> None:
         headers=admin,
     )
     assert approved.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "path,entity_type,config",
+    [
+        (
+            "decision-tables",
+            "DECISION_TABLE",
+            {
+                "hit_policy": "FIRST_MATCH",
+                "no_match_decision": "MANUAL_REVIEW",
+                "rows": [{"conditions": [], "output": {"decision": "MANUAL_REVIEW"}}],
+            },
+        ),
+        ("scorecards", "SCORECARD", {"bands": [{"min_score": 0, "risk_grade": "A"}]}),
+    ],
+)
+async def test_config_rejection_records_reason_and_preserves_active_version(
+    db_client: AsyncClient, path: str, entity_type: str, config: dict[str, Any]
+) -> None:
+    maker = await login(db_client, "riskanalyst")
+    checker = await login(db_client, "riskmanager")
+    code = f"GOV_CONFIG_{uuid.uuid4().hex[:6].upper()}"
+    response = await db_client.post(
+        f"/v1/{path}", headers=maker, json={"code": code, "name": code, "config": config}
+    )
+    assert response.status_code == 201, response.text
+    created = response.json()
+    base = f"/v1/{path}/{created['id']}/versions"
+    first = f"{base}/{created['versions'][0]['id']}"
+    assert (await db_client.post(first + "/submit-approval", headers=maker)).status_code == 200
+    response = await db_client.post(
+        first + "/activate", headers=checker, json={"reason": "Initial approval"}
+    )
+    assert response.status_code == 200, response.text
+    draft = await db_client.post(base, headers=maker, json={"config": config})
+    assert draft.status_code == 201, draft.text
+    second = f"{base}/{draft.json()['id']}"
+    assert (await db_client.post(second + "/submit-approval", headers=maker)).status_code == 200
+    reason = {"reason": "Expected fallback needs correction"}
+    denied = await db_client.post(second + "/reject", headers=maker, json=reason)
+    assert denied.status_code == 403
+    rejected = await db_client.post(second + "/reject", headers=checker, json=reason)
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["status"] == "REJECTED"
+    view = await db_client.get(f"/v1/{path}/{created['id']}", headers=maker)
+    assert view.json()["active_version"] == 1
+    approvals = await db_client.get("/v1/approvals", headers=checker)
+    entry = next(
+        item
+        for item in approvals.json()
+        if item["entity_type"] == f"{entity_type}_VERSION"
+        and item["entity_id"] == code
+        and item["entity_version"] == "2"
+    )
+    assert entry["status"] == "REJECTED"
+    assert entry["decision_reason"] == reason["reason"]
+    assert (await db_client.post(base, headers=maker, json={"config": config})).status_code == 201
 
 
 async def test_maker_checker_applies_to_strategies(db_client: AsyncClient) -> None:

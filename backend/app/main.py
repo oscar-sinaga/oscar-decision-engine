@@ -7,6 +7,7 @@ from app.api.v1.router import api_router
 from app.shared.config import get_settings
 from app.shared.domain.error_handlers import register_error_handlers
 from app.shared.logging import configure_logging
+from app.shared.logging.decision_metrics import DecisionHttpMetrics
 from app.shared.logging.middleware import CorrelationMiddleware
 
 
@@ -22,7 +23,9 @@ def create_app() -> FastAPI:
             "immutable decision traces, simulation, manual review, and audit."
         ),
     )
-    app.add_middleware(CorrelationMiddleware)
+    decision_metrics = DecisionHttpMetrics()
+    app.state.decision_http_metrics = decision_metrics
+    app.add_middleware(CorrelationMiddleware, decision_metrics=decision_metrics)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

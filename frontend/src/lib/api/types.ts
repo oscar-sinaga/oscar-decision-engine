@@ -85,7 +85,16 @@ export interface TraceResponse {
 	score_result: Record<string, unknown> | null;
 	final_decision: Record<string, unknown>;
 	errors: Record<string, unknown>[];
-	metadata: { latency_ms: number; request_id: string | null; correlation_id: string | null };
+	metadata: {
+		latency_ms: number;
+		request_id: string | null;
+		correlation_id: string | null;
+		policy_fingerprint?: string;
+		engine_version?: string;
+		as_of?: string;
+		replay_available?: boolean;
+		replay_requires_original_payload?: boolean;
+	};
 	created_at: string;
 }
 
@@ -223,6 +232,7 @@ export interface StrategyGraph {
 }
 
 export interface StrategyVersion {
+	revision?: string;
 	id: string;
 	version: number;
 	status: string;
@@ -270,12 +280,23 @@ export interface SimulationOutcome {
 	validation_failures: { field: string; issue: string }[];
 }
 
+export interface SimulationEvidence {
+	eligible: boolean;
+	issues: string[];
+	expectations_checked: number;
+	expectations_passed: number;
+}
+
 export interface SimulationResponse {
 	simulation_id: string;
 	mode: string;
 	draft_result: SimulationOutcome;
 	active_result: SimulationOutcome | null;
 	differences: { field: string; active: unknown; draft: unknown }[];
+	draft_trace: Record<string, unknown>;
+	active_trace: Record<string, unknown> | null;
+	evidence: SimulationEvidence;
+	comparison_status: 'PAIRED' | 'SAME_VERSION' | 'NO_ACTIVE' | 'NOT_REQUESTED';
 }
 
 export interface StrategyAggregate {
@@ -295,12 +316,40 @@ export interface BatchSimulationResponse {
 	total_records: number;
 	target: StrategyAggregate;
 	active: StrategyAggregate | null;
+	paired_target: StrategyAggregate | null;
+	comparison: {
+		paired_count: number;
+		unpaired_count: number;
+		excluded_reasons: Record<string, number>;
+		approval_delta: number | null;
+	};
+	baselines: {
+		strategy_version_id: string;
+		strategy_version: string;
+		product_type: string;
+		segment: string;
+		plan_fingerprint: string;
+		paired_count: number;
+	}[];
+	changed_cases: {
+		record_index: number;
+		active_decision: string;
+		target_decision: string;
+		changed_fields: string[];
+		first_changed_node: string | null;
+		baseline_node: string | null;
+		differences: { field: string; active: unknown; draft: unknown }[];
+	}[];
+	branch_coverage: Record<string, { TRUE: number; FALSE: number }>;
+	evidence: SimulationEvidence;
 	decision_shifts: { from_decision: string; to_decision: string; count: number }[];
 	segment_impact: {
 		segment: string;
 		total: number;
 		target_decision_counts: Record<string, number>;
 		active_decision_counts: Record<string, number> | null;
+		paired_count: number;
+		paired_target_decision_counts: Record<string, number>;
 	}[];
 }
 
@@ -406,6 +455,9 @@ export interface RoleMatrixItem {
 
 export interface DecisionSummary {
 	total_applications: number;
+	total_decisions: number;
+	validation_failure_count: number;
+	validation_failure_rate: number;
 	approval_rate: number;
 	reject_rate: number;
 	manual_review_rate: number;
@@ -413,6 +465,9 @@ export interface DecisionSummary {
 	decision_counts: Record<string, number>;
 	top_reason_codes: { code: string; count: number }[];
 	api_latency_p95_ms: number | null;
+	api_latency_sample_count: number;
+	api_latency_window_seconds: number;
+	engine_latency_p95_ms: number | null;
 	manual_review_queue_size: number;
 }
 

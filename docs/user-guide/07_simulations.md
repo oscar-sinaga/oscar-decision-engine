@@ -17,8 +17,10 @@ Untuk pertanyaan "kalau pemohonnya seperti ini, keputusannya apa".
 | **Application payload** | Data aplikasi lengkap dalam JSON | Halaman menyediakan contoh payload yang tinggal diubah angkanya |
 | **Strategy version** | Versi yang diuji | Kosongkan untuk strategy aktif, atau pilih **versi draft** mana pun. Kemampuan menguji draft inilah gunanya parameter ini ada, kebijakan bisa dicoba sebelum jadi apa-apa |
 | **Compare with active** | Jalankan juga di versi aktif | Payload yang sama dieksekusi dua kali supaya bedanya terlihat langsung |
+| **Expected decision** | Hasil yang diharapkan | Pilih keputusan dan isi kode alasan bila perlu. Gunakan kasus sintetis sesuai produk dan segmen strategi |
+| **Policy reference date** | Tanggal acuan opsional dalam UTC | Kedua versi memakai tanggal yang sama untuk kalkulasi berbasis waktu |
 
-Hasilnya memuat keputusan versi target, keputusan versi aktif bila dibandingkan, daftar perbedaan per bidang, dan trace lengkap bergaya simulasi.
+Hasilnya memuat keputusan versi target, keputusan versi aktif bila dibandingkan, daftar perbedaan per bidang, dan trace simulasi. Gunakan **Open saved evidence** untuk membuka bukti tersimpan.
 
 ## 7.3 Simulasi massal, alias policy impact analysis
 
@@ -30,11 +32,22 @@ Untuk pertanyaan "kalau kebijakan ini berlaku, seluruh populasi bergeser bagaima
 | **Application payloads** | Kumpulan payload dalam satu array | Sampai lima ribu sekali jalan, lazimnya diambil dari aplikasi historis |
 | **Compare with active** | Bandingkan dengan strategy aktif | Nyalakan hampir selalu |
 
-Hasilnya dibaca bertingkat. Mulailah dari **agregat**, yaitu approval rate, reject rate, manual review rate, distribusi kode alasan, dan distribusi grade untuk kandidat berdampingan dengan aktif. Lalu turun ke **decision shifts**, matriks perpindahan nasib, misalnya "APPROVE menjadi REJECT sebanyak 214". Bagian ini yang paling berharga, karena untung rugi kebijakan tidak ditentukan berapa banyak yang bergeser melainkan **siapa** yang bergeser. Analisis inilah yang di dunia risk disebut swap set. Terakhir lihat **segment impact** per produk dan channel, untuk memastikan dampaknya merata dan bukan menghantam satu segmen diam-diam.
+Mulailah dari jumlah kasus yang punya pembanding aktif dan alasan kasus lain
+tidak masuk perbandingan. Persentase kandidat dan aktif berdampingan memakai
+jumlah kasus berpasangan yang sama. Persentase kandidat untuk seluruh populasi
+tersedia tersendiri. Buka **decision shifts** untuk melihat hasil yang bergeser
+dan langkah pertama yang berubah pada setiap aplikasi. **Segment impact**
+menampilkan jumlah kasus per produk, segmen, dan kanal.
 
 ## 7.4 Kenapa simulasi menjadi syarat aktivasi
 
-Hasil simulasi bukan sekadar alat analisis. Saat mengajukan strategy, simulasi versi itu **wajib dilampirkan**, dan referensinya menempel di permintaan persetujuan sehingga penyetuju bisa membukanya. Latar belakang aturan ini sederhana, yaitu tanpa paksaan, uji dampak adalah langkah yang paling sering dilewati orang saat terburu-buru, padahal justru paling penting. Menjadikannya syarat memindahkan disiplin dari niat baik ke sistem.
+Saat mengajukan strategi, lampirkan simulasi yang layak sebagai bukti rilis.
+Isi hasil yang diharapkan untuk kasus normal, batas, dan negatif. Pastikan
+produk dan segmennya cocok dengan strategi. Hasil aktual harus sesuai dengan
+setiap harapan, dengan sedikitnya satu kasus sukses. Contoh uji input wajib
+kosong boleh sengaja mengharapkan ERROR apabila suite juga memiliki kasus
+sukses. Pemeriksa membuka bukti dari antrean persetujuan dan memeriksa hasil
+pada versi yang diajukan.
 
 ## 7.5 Studi kasus
 

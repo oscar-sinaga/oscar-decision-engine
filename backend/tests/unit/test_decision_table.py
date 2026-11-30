@@ -1,4 +1,8 @@
+import pytest
+
 from app.engine.decision_table import (
+    UniqueHitPolicyViolation,
+    analyze_table_coverage,
     evaluate_decision_table,
     find_overlapping_rows,
     parse_decision_table_config,
@@ -72,3 +76,26 @@ def test_overlap_detection_accepts_disjoint_ranges() -> None:
         }
     )
     assert find_overlapping_rows(config) == []
+
+
+def test_unique_hit_policy_reports_matching_rows() -> None:
+    config = parse_decision_table_config(_config("UNIQUE"))
+    with pytest.raises(UniqueHitPolicyViolation) as error:
+        evaluate_decision_table(config, {"score.risk_grade": "B"})
+    assert error.value.row_indices == [0, 1]
+
+
+def test_table_coverage_finds_gap_at_an_excluded_boundary() -> None:
+    config = parse_decision_table_config(
+        {
+            "rows": [
+                {
+                    "conditions": [{"field": "affordability.dti", "operator": op, "value": 0.45}],
+                    "output": {"decision": "APPROVE"},
+                }
+                for op in ["<", ">"]
+            ]
+        }
+    )
+    assert [finding["warning"] for finding in analyze_table_coverage(config)] == ["NUMERIC_GAP"]
+    assert evaluate_decision_table(config, {"affordability.dti": 0.45}).matched is False

@@ -233,3 +233,11 @@ lock, migration or production service change is included. Local direct-mode
 Docker build/login/CORS, both DB modes and restore have passed. Nine operator
 tests pass. CI now verifies both proxy modes independently. The standing user
 instruction authorizes normal commit/push synchronization of these changes.
+
+## Revisi integritas keputusan dan canvas
+
+Paket kebijakan menyimpan graph yang dapat dijalankan beserta definisi komponen teresolusi pada aktivasi. Strategi aktif lama memperoleh snapshot pada saat migrasi. Strategi pensiun yang belum memiliki snapshot dapat disalin menjadi draf untuk diuji kembali. Replay memakai bukti input dan waktu acuan yang direkam pada keputusan baru.
+
+Untuk konfigurasi motor contoh, kalkulasi DTI, LTV, dan usia agunan diperlakukan sebagai kalkulasi wajib. Kegagalan mengalihkan aplikasi ke pemeriksaan manual. Versi strategi lain tetap menentukan kalkulasi wajib dan tindakan kesalahan melalui konfigurasi.
+
+Hit policy prioritas baris OSCAR mengurutkan angka prioritas, dengan urutan baris sebagai pemutus seri. Unique mendeteksi lebih dari satu kecocokan saat eksekusi. Tampilan dependensi mengadopsi konsep kebutuhan informasi DMN. Bahasa ekspresi dan format graph mengikuti kontrak OSCAR.

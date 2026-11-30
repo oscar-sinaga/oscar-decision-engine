@@ -227,8 +227,9 @@ def test_graph_execution_is_deterministic_excluding_runtime_fields() -> None:
         },
         {"start": {None: "age"}},
     )
-    first = run_strategy(plan, _payload(age=18)).model_dump()
-    second = run_strategy(plan, _payload(age=18)).model_dump()
+    initial = run_strategy(plan, _payload(age=18))
+    first = initial.model_dump(exclude={"as_of"})
+    second = run_strategy(plan, _payload(age=18)).model_dump(exclude={"as_of"})
     first.pop("latency_ms")
     first.pop("executed_at")
     second.pop("latency_ms")

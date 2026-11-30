@@ -7,6 +7,7 @@ transaction. If any mandatory persistence (including the audit event) fails,
 the whole decision fails — no silent unaudited decisions (docs/18 §12).
 """
 
+import hmac
 import json
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -17,11 +18,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.engine.executor import ExecutionResult, run_strategy
+from app.engine.executor import ENGINE_VERSION, ExecutablePlan, ExecutionResult, run_strategy
+from app.engine.features import build_base_features
 from app.modules.audit.service import record_audit_event
 from app.modules.auth.models import User
 from app.modules.decisions.models import Application, Decision, DecisionTrace
 from app.modules.decisions.schemas import (
+    DecisionReplayResponse,
     DecisionRequest,
     DecisionResponse,
     ReasonCodeItem,
@@ -31,7 +34,13 @@ from app.modules.decisions.schemas import (
 from app.modules.manual_review.models import ManualReviewCase
 from app.modules.manual_review.service import sla_due_at
 from app.modules.reason_codes.models import ReasonCode
-from app.modules.strategies.plan_builder import build_plan, resolve_active_strategy_version
+from app.modules.strategies.models import StrategyVersion
+from app.modules.strategies.plan_builder import (
+    build_plan,
+    plan_fingerprint,
+    resolve_active_strategy_version,
+)
+from app.shared.config import get_settings
 from app.shared.domain.enums import (
     ApplicationStatus,
     CasePriority,
@@ -58,6 +67,14 @@ def _request_fingerprint(payload: dict[str, Any], actor_id: Any) -> str:
         ensure_ascii=False,
     ).encode("utf-8")
     return sha256(canonical).hexdigest()
+
+
+def _replay_input_digest(plan: ExecutablePlan, payload: dict[str, Any]) -> str:
+    inputs = build_base_features(payload, payload_paths=plan.payload_feature_types)
+    data = json.dumps(inputs, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    # Domain separation prevents reuse as an auth token. No raw identifiers are retained here.
+    key = hmac.digest(get_settings().jwt_secret.encode(), b"oscar.replay.input.v1", "sha256")
+    return hmac.new(key, data.encode("utf-8"), sha256).hexdigest()
 
 
 def _check_idempotency_match(existing: Decision, fingerprint: str) -> None:
@@ -149,7 +166,21 @@ async def execute_decision(
                 return await build_decision_response(session, existing)
         raise
 
-    trace = _build_trace_row(decision, snapshot, result)
+    replay_digest = _replay_input_digest(plan, payload)
+    trace = _build_trace_row(
+        decision,
+        snapshot,
+        result,
+        evidence={
+            "engine_version": ENGINE_VERSION,
+            "policy_fingerprint": plan_fingerprint(plan),
+            "as_of": result.as_of,
+            "input_digest": replay_digest,
+            "can_replay_snapshot": hmac.compare_digest(
+                replay_digest, _replay_input_digest(plan, snapshot)
+            ),
+        },
+    )
     session.add(trace)
 
     case: ManualReviewCase | None = None
@@ -251,8 +282,24 @@ def _build_decision_row(
     )
 
 
+def _decision_output(result: ExecutionResult) -> dict[str, Any]:
+    return {
+        "decision": result.final_decision.value,
+        "reason_codes": result.reason_codes,
+        "risk_grade": result.risk_grade,
+        "score": result.score,
+        "approved_limit": result.approved_limit,
+        "approved_tenor_months": result.approved_tenor_months,
+        "pricing_rate": result.pricing_rate,
+    }
+
+
 def _build_trace_row(
-    decision: Decision, snapshot: dict[str, Any], result: ExecutionResult
+    decision: Decision,
+    snapshot: dict[str, Any],
+    result: ExecutionResult,
+    *,
+    evidence: dict[str, Any],
 ) -> DecisionTrace:
     return DecisionTrace(
         trace_id=display_id("TRC"),
@@ -262,16 +309,9 @@ def _build_trace_row(
         feature_values=sanitize_snapshot(result.feature_values),
         step_results=redact(result.step_results),
         score_results=redact(result.score_result),
-        final_output={
-            "decision": result.final_decision.value,
-            "reason_codes": result.reason_codes,
-            "risk_grade": result.risk_grade,
-            "score": result.score,
-            "approved_limit": result.approved_limit,
-            "approved_tenor_months": result.approved_tenor_months,
-            "pricing_rate": result.pricing_rate,
-        },
+        final_output=_decision_output(result),
         errors=redact(result.errors),
+        replay_evidence=evidence,
         latency_ms=result.latency_ms,
         request_id=get_request_id(),
         correlation_id=get_correlation_id(),
@@ -289,7 +329,7 @@ async def resolve_reason_messages(session: AsyncSession, codes: list[str]) -> li
 async def build_decision_response(
     session: AsyncSession, decision: Decision, *, case_id: str | None = None
 ) -> DecisionResponse:
-    from app.modules.strategies.models import Strategy, StrategyVersion
+    from app.modules.strategies.models import Strategy
 
     trace = await session.scalar(
         select(DecisionTrace).where(DecisionTrace.decision_pk == decision.id)
@@ -332,7 +372,7 @@ async def build_decision_response(
 
 
 async def build_trace_response(session: AsyncSession, decision: Decision) -> TraceResponse | None:
-    from app.modules.strategies.models import Strategy, StrategyVersion
+    from app.modules.strategies.models import Strategy
 
     trace = await session.scalar(
         select(DecisionTrace).where(DecisionTrace.decision_pk == decision.id)
@@ -343,6 +383,7 @@ async def build_trace_response(session: AsyncSession, decision: Decision) -> Tra
     strategy = (
         await session.get(Strategy, strategy_version.strategy_id) if strategy_version else None
     )
+    evidence = trace.replay_evidence or {}
     return TraceResponse(
         trace_id=trace.trace_id,
         decision_id=decision.decision_id,
@@ -372,6 +413,64 @@ async def build_trace_response(session: AsyncSession, decision: Decision) -> Tra
             "latency_ms": trace.latency_ms,
             "request_id": trace.request_id,
             "correlation_id": trace.correlation_id,
+            "engine_version": evidence.get("engine_version"),
+            "policy_fingerprint": evidence.get("policy_fingerprint"),
+            "as_of": evidence.get("as_of"),
+            "replay_available": evidence.get("engine_version") == ENGINE_VERSION,
+            "replay_requires_original_payload": (
+                bool(evidence) and not evidence.get("can_replay_snapshot", False)
+            ),
         },
         created_at=trace.created_at.isoformat() if trace.created_at else "",
+    )
+
+
+async def replay_decision(
+    session: AsyncSession, decision: Decision, request: DecisionRequest | None, actor: User
+) -> DecisionReplayResponse:
+    trace = await session.scalar(
+        select(DecisionTrace).where(DecisionTrace.decision_pk == decision.id)
+    )
+    evidence = trace.replay_evidence if trace else None
+    if trace is None or not evidence or evidence.get("engine_version") != ENGINE_VERSION:
+        raise ConflictError("This decision does not have reproducible evidence for this executor")
+    strategy_version = await session.get(StrategyVersion, decision.strategy_version_id)
+    if strategy_version is None or strategy_version.policy_snapshot is None:
+        raise ConflictError("The frozen policy for this historical decision is unavailable")
+    plan = await build_plan(session, strategy_version)
+    fingerprint = plan_fingerprint(plan)
+    if fingerprint != evidence.get("policy_fingerprint"):
+        raise ConflictError("The frozen policy does not match the recorded fingerprint")
+    payload = request.to_payload() if request else trace.input_snapshot
+    if not hmac.compare_digest(_replay_input_digest(plan, payload), evidence["input_digest"]):
+        raise ValidationFailedError(
+            "Replay requires the matching original decision inputs and signing key",
+            details=[{"field": "payload", "issue": "replay input digest mismatch"}],
+        )
+    as_of = datetime.fromisoformat(evidence["as_of"])
+    result = run_strategy(plan, payload, as_of=as_of)
+    actual = _decision_output(result)
+    matches = actual == trace.final_output
+    record_audit_event(
+        session,
+        event_type="DECISION_REPLAYED",
+        entity_type="DECISION_TRACE",
+        entity_id=trace.trace_id,
+        action="REPLAY_DECISION",
+        actor=actor,
+        metadata={
+            "decision_id": decision.decision_id,
+            "matches": matches,
+            "policy_fingerprint": fingerprint,
+        },
+    )
+    await session.commit()
+    return DecisionReplayResponse(
+        decision_id=decision.decision_id,
+        policy_fingerprint=fingerprint,
+        engine_version=ENGINE_VERSION,
+        as_of=as_of,
+        matches=matches,
+        original=redact(trace.final_output),
+        replayed=redact(actual),
     )

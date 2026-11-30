@@ -8,6 +8,7 @@ export interface StrategyNodeData extends Record<string, unknown> {
 	onError: string;
 	config: Record<string, unknown>;
 	invalid?: boolean;
+	traceStatus?: string;
 	readOnly?: boolean;
 }
 

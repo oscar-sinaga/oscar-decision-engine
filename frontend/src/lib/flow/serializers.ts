@@ -1,5 +1,6 @@
 import { MarkerType, type Connection } from '@xyflow/svelte';
 import type { StrategyGraph } from '$lib/api/types';
+import { reachableNodes } from './layout';
 import type { StrategyFlowEdge, StrategyFlowNode } from './types';
 
 export interface FlowGraph {
@@ -38,8 +39,8 @@ export function graphToFlow(graph: StrategyGraph | null | undefined, readOnly = 
 				config: cloneConfig(node.config),
 				readOnly
 			},
-			draggable: !readOnly,
-			connectable: !readOnly,
+			draggable: readOnly ? false : undefined,
+			connectable: readOnly ? false : undefined,
 			deletable: !readOnly && node.node_type !== 'START'
 		})),
 		edges: (graph.edges ?? []).map((edge) => ({
@@ -95,11 +96,27 @@ export function connectionToEdge(connection: Connection): StrategyFlowEdge {
 	};
 }
 
+export function graphSignature(graph: StrategyGraph, includeLayout = true): string {
+	const nodes = [...graph.nodes].sort((a, b) => a.node_key.localeCompare(b.node_key));
+	const edges = [...graph.edges].sort((a, b) =>
+		edgeId(a.from, a.to, a.label).localeCompare(edgeId(b.from, b.to, b.label))
+	);
+	const normalized = includeLayout
+		? nodes
+		: nodes.map((node) => ({ ...node, position: undefined }));
+	return JSON.stringify({ nodes: normalized, edges }, (_, value: unknown) =>
+		value !== null && typeof value === 'object' && !Array.isArray(value)
+			? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
+			: value
+	);
+}
+
 export interface GraphIssue {
 	field: string;
 	issue: string;
 	nodeKey?: string;
 	edgeId?: string;
+	warning?: boolean;
 }
 
 export function validateFlowGraph(
@@ -135,6 +152,41 @@ export function validateFlowGraph(
 			});
 		}
 	}
+	const reachable = starts.length === 1 ? reachableNodes(starts[0].id, edges) : null;
+	for (const node of nodes) {
+		const outgoing = edges.filter((edge) => edge.source === node.id);
+		if (reachable && !reachable.has(node.id)) {
+			issues.push({
+				field: 'graph.nodes',
+				issue: 'Node is unreachable from Start.',
+				nodeKey: node.id
+			});
+		}
+		if (node.data.nodeType === 'START' && outgoing.length !== 1) {
+			issues.push({
+				field: 'graph.edges',
+				issue: 'Start requires one outgoing connection.',
+				nodeKey: node.id
+			});
+		} else if (
+			node.data.nodeType !== 'CONDITION' &&
+			outgoing.length > (node.data.nodeType === 'END' ? 0 : 1)
+		) {
+			issues.push({
+				field: 'graph.edges',
+				issue: 'This step has too many outgoing connections.',
+				nodeKey: node.id
+			});
+		}
+		if (node.data.nodeType === 'CALCULATION' && 'derived_features' in node.data.config) {
+			issues.push({
+				field: 'calculations',
+				issue: 'Review and resolve legacy calculation settings.',
+				nodeKey: node.id,
+				warning: true
+			});
+		}
+	}
 	for (const edge of edges) {
 		if (!keys.has(edge.source) || !keys.has(edge.target)) {
 			issues.push({
@@ -143,8 +195,11 @@ export function validateFlowGraph(
 				edgeId: edge.id
 			});
 		}
-		if (edge.source === edge.target)
+		if (edge.source === edge.target) {
 			issues.push({ field: 'graph.edges', issue: 'Self-loop is not allowed.', edgeId: edge.id });
+		} else if (reachableNodes(edge.target, edges).has(edge.source)) {
+			issues.push({ field: 'graph.edges', issue: 'Connection forms a cycle.', edgeId: edge.id });
+		}
 	}
 	for (const condition of nodes.filter((node) => node.data.nodeType === 'CONDITION')) {
 		for (const label of ['TRUE', 'FALSE']) {

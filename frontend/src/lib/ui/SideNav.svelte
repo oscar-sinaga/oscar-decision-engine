@@ -37,9 +37,11 @@
 			label: 'Author',
 			items: [
 				{ href: '/rules', label: 'Rules', icon: SquareFunction },
+				{ href: '/rule-sets', label: 'Rule Sets', icon: SquareFunction },
 				{ href: '/decision-tables', label: 'Decision Tables', icon: Table2 },
 				{ href: '/strategies', label: 'Strategies', icon: GitBranch },
 				{ href: '/features', label: 'Feature Catalog', icon: BookOpen },
+				{ href: '/scorecards', label: 'Scorecards', icon: Boxes },
 				{ href: '/models', label: 'Model Registry', icon: Boxes }
 			]
 		},

@@ -59,3 +59,12 @@ Kebijakan barunya, aplikasi dengan skor risiko perangkat tinggi harus melewati p
 ## 6.6 Siapa memakainya
 
 Risk Policy Analyst merancang alurnya. Risk Manager menyetujui, mengaktifkan, dan memegang tombol rollback. Underwriter dan auditor menikmati tampilan baca-saja lewat tautan view flow di trace untuk melihat rute sebuah keputusan sebagai gambar. Fraud analyst berkepentingan pada cabang pemeriksaan yang bisa ditambah cepat begitu pola serangan berubah.
+
+## Menguji dan memeriksa perubahan strategi
+
+1. Buka draf di **Strategies**. Gunakan **Find steps** untuk menuju langkah tertentu. Pada HP, canvas tampil lebih dulu dan inspector dibuka saat langkah dipilih.
+2. Pilih sambungan untuk menyisipkan langkah. Sambungkan ulang melalui inspector atau tarik port jika memakai mouse. **Undo** dan **Redo** memulihkan edit dalam sesi draf.
+3. Simpan draf. Buka **Test and inspect strategy**, masukkan aplikasi sintetis dan pilih keputusan yang diharapkan. Tambahkan kasus normal, batas, atau negatif ke suite. Uji keluaran dan buka langkah yang dijalankan untuk melihat detailnya.
+4. Pada **Compare versions**, tinjau perubahan konfigurasi, sambungan, atau posisi. Hasil simulasi yang memiliki strategi aktif sebagai pembanding menampilkan perubahan keluaran untuk aplikasi yang sama. Tab **Dependencies** menunjukkan masukan, keluaran dan versi komponen.
+5. Lampirkan hasil yang layak ke pengajuan. Pemeriksa membuka ID bukti dari **Admin → Approvals** untuk membaca hasil dan trace. Bila tabel atau scorecard perlu direvisi, pemeriksa dapat menolak permintaan dengan alasan.
+6. Pada histori keputusan, **View executed flow** menunjukkan jalur yang dijalankan. Keputusan yang memiliki paket dan bukti replay dapat diuji ulang dengan kebijakan dan waktu acuan yang tersimpan.

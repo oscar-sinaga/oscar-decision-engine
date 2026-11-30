@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { appPath } from '$lib/app-path';
+	import { page } from '$app/state';
 
 	import { api, ApiError } from '$lib/api/client';
 	import type { BatchSimulationResponse, Strategy, StrategyVersion } from '$lib/api/types';
 	import ErrorNote from '$lib/components/ErrorNote.svelte';
 	import { formatPercent } from '$lib/format';
+	import { explainEvidenceIssue, SIMULATION_DECISIONS } from '$lib/simulation';
 	import PageHeader from '$lib/ui/PageHeader.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
 	import { toast } from 'svelte-sonner';
@@ -43,7 +45,11 @@
 		}
 	];
 
-	let versions = $state<{ label: string; id: string }[]>([]);
+	type ScenarioType = 'NORMAL' | 'BOUNDARY' | 'NEGATIVE';
+	type ScenarioInput = { decision: string; scenarioType: ScenarioType };
+	type VersionOption = { label: string; id: string; strategyId: string };
+	const PAGE_SIZE = 20;
+	let versions = $state<VersionOption[]>([]);
 	let simulationName = $state('');
 	let strategyVersionId = $state('');
 	let compare = $state(true);
@@ -51,21 +57,64 @@
 	let result = $state<BatchSimulationResponse | null>(null);
 	let error = $state<unknown>(null);
 	let running = $state(false);
+	let scenarios = $state<Record<number, ScenarioInput>>({});
+	let scenarioPage = $state(0);
+	let shownChanges = $state(PAGE_SIZE);
+	let resultVersion = $state<VersionOption | null>(null);
+	const population = $derived.by((): unknown[] => {
+		try {
+			const parsed: unknown = JSON.parse(payloadText);
+			return Array.isArray(parsed) ? parsed : [];
+		} catch {
+			return [];
+		}
+	});
+	const scenarioStart = $derived(
+		Math.min(
+			scenarioPage * PAGE_SIZE,
+			Math.max(0, Math.floor((population.length - 1) / PAGE_SIZE) * PAGE_SIZE)
+		)
+	);
+
+	function patchScenario(index: number, patch: Partial<ScenarioInput>) {
+		const current = scenarios[index] ?? { decision: '', scenarioType: 'NORMAL' };
+		scenarios[index] = { ...current, ...patch };
+	}
+
+	function explainExclusion(reason: string) {
+		return reason === 'NO_ACTIVE_STRATEGY'
+			? 'No active strategy'
+			: reason === 'NOT_REQUESTED'
+				? 'Comparison disabled'
+				: reason;
+	}
+
+	function applicationLabel(payload: unknown): string {
+		if (payload && typeof payload === 'object' && 'application_id' in payload) {
+			return typeof payload.application_id === 'string' ? payload.application_id : '';
+		}
+		return '';
+	}
 
 	$effect(() => {
 		api<Strategy[]>('/v1/strategies')
 			.then(async (list) => {
-				const all: { label: string; id: string }[] = [];
+				const all: VersionOption[] = [];
 				for (const strategy of list) {
 					const detail = await api<Strategy>(`/v1/strategies/${strategy.id}`);
 					for (const version of (detail.versions ?? []) as StrategyVersion[]) {
 						all.push({
 							label: `${strategy.strategy_code} v${version.version} (${version.status})`,
-							id: version.id
+							id: version.id,
+							strategyId: strategy.id
 						});
 					}
 				}
 				versions = all;
+				const requested = page.url.searchParams.get('version');
+				if (requested && all.some((version) => version.id === requested)) {
+					strategyVersionId = requested;
+				}
 			})
 			.catch(() => {});
 	});
@@ -73,16 +122,26 @@
 	async function run() {
 		error = null;
 		result = null;
+		shownChanges = PAGE_SIZE;
 		running = true;
+		const selected = versions.find((version) => version.id === strategyVersionId) ?? null;
 		try {
 			result = await api<BatchSimulationResponse>('/v1/simulations/batch', {
 				body: {
 					simulation_name: simulationName,
 					strategy_version_id: strategyVersionId,
 					application_payloads: JSON.parse(payloadText),
-					compare_with_active: compare
+					compare_with_active: compare,
+					expectations: Object.entries(scenarios)
+						.filter(([index, item]) => Number(index) < population.length && item.decision)
+						.map(([index, item]) => ({
+							record_index: Number(index),
+							scenario_type: item.scenarioType,
+							expected: { decision: item.decision }
+						}))
 				}
 			});
+			resultVersion = selected;
 			toast.success('Policy impact analysis completed');
 		} catch (err) {
 			error = err instanceof ApiError ? err : new Error('Invalid JSON population');
@@ -90,6 +149,12 @@
 		} finally {
 			running = false;
 		}
+	}
+
+	function changedNodeUrl(nodeKey: string) {
+		if (!resultVersion) return null;
+		const query = new URLSearchParams({ version: resultVersion.id, node: nodeKey });
+		return appPath(`/strategies/${resultVersion.strategyId}?${query}`);
 	}
 </script>
 
@@ -123,7 +188,67 @@
 			<textarea
 				class="h-[30rem] w-full rounded-control border border-border bg-surface-sunken p-3 font-mono text-xs text-text"
 				bind:value={payloadText}
+				aria-label="Synthetic application population"
 				data-testid="batch-payload"></textarea>
+			{#if population.length}
+				<details class="mt-3 rounded-control border border-border p-3">
+					<summary class="cursor-pointer text-sm font-semibold">Expected decisions</summary>
+					<p class="my-2 text-xs text-text-muted">
+						For approval evidence, set the expected decision for each row.
+					</p>
+					{#each population.slice(scenarioStart, scenarioStart + PAGE_SIZE) as application, offset (scenarioStart + offset)}
+						{@const index = scenarioStart + offset}
+						<div class="flex flex-wrap items-center gap-2 border-t border-border py-2">
+							<span class="min-w-16 text-xs font-semibold">Row {index + 1}</span>
+							{#if applicationLabel(application)}
+								<span class="max-w-40 truncate font-mono text-xs text-text-muted"
+									>{applicationLabel(application)}</span
+								>
+							{/if}
+							<select
+								aria-label={`Scenario type for row ${index + 1}`}
+								class="rounded-control border-border text-xs"
+								value={scenarios[index]?.scenarioType ?? 'NORMAL'}
+								onchange={(event) =>
+									patchScenario(index, {
+										scenarioType: event.currentTarget.value as ScenarioType
+									})}
+							>
+								<option value="NORMAL">Normal</option>
+								<option value="BOUNDARY">Boundary</option>
+								<option value="NEGATIVE">Negative</option>
+							</select>
+							<select
+								aria-label={`Expected decision for row ${index + 1}`}
+								class="rounded-control border-border text-xs"
+								value={scenarios[index]?.decision ?? ''}
+								onchange={(event) => patchScenario(index, { decision: event.currentTarget.value })}
+							>
+								<option value="">Choose decision</option>
+								{#each SIMULATION_DECISIONS as decision (decision)}
+									<option value={decision}>{decision.replaceAll('_', ' ')}</option>
+								{/each}
+							</select>
+						</div>
+					{/each}
+					{#if population.length > PAGE_SIZE}
+						<div class="flex items-center gap-2">
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={scenarioStart === 0}
+								onclick={() => (scenarioPage = scenarioStart / PAGE_SIZE - 1)}>Previous rows</Button
+							>
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={scenarioStart + PAGE_SIZE >= population.length}
+								onclick={() => (scenarioPage = scenarioStart / PAGE_SIZE + 1)}>Next rows</Button
+							>
+						</div>
+					{/if}
+				</details>
+			{/if}
 		</section>
 		<section class="rounded-card border border-border bg-surface p-4 shadow-card">
 			<h2 class="mb-3 text-sm font-semibold text-text">Run configuration</h2>
@@ -161,10 +286,28 @@
 			>
 				<div class="flex items-center justify-between">
 					<div>
-						<p class="font-mono text-[11px] text-text-muted">{result.simulation_id}</p>
+						<a
+							class="font-mono text-xs text-primary-700 hover:underline"
+							href={appPath(`/simulations/${result.simulation_id}`)}>{result.simulation_id}</a
+						>
 						<h2 class="text-sm font-semibold text-text">Impact · {result.total_records} records</h2>
 					</div>
 				</div>
+				<p class="mt-3 text-sm text-text-muted">
+					{result.comparison.paired_count} compared · {result.comparison.unpaired_count} without comparison
+				</p>
+				{#each Object.entries(result.comparison.excluded_reasons) as [reason, count] (reason)}
+					<p class="text-xs text-text-muted">{count} · {explainExclusion(reason)}</p>
+				{/each}
+				{#if result.comparison.approval_delta != null}
+					<p class="mt-2 text-sm font-semibold">
+						Approval change
+						{result.comparison.approval_delta > 0 ? '+' : ''}{(
+							result.comparison.approval_delta * 100
+						).toFixed(2)}
+						percentage points
+					</p>
+				{/if}
 				<div class="mt-4 grid gap-3 md:grid-cols-2">
 					{#snippet aggregate(title: string, agg: BatchSimulationResponse['target'])}<article
 							class="rounded-card border border-border bg-surface-muted p-4"
@@ -187,11 +330,21 @@
 									</dd>
 								</div>
 							</dl>
-						</article>{/snippet}{@render aggregate(
-						'Candidate',
-						result.target
-					)}{#if result.active}{@render aggregate('Active', result.active)}{/if}
+						</article>{/snippet}
+					{#if result.active && result.paired_target}
+						{@render aggregate('Candidate · compared cases', result.paired_target)}
+						{@render aggregate('Active · compared cases', result.active)}
+					{:else}
+						{@render aggregate('Candidate · all cases', result.target)}
+					{/if}
 				</div>
+				{#if result.active && result.comparison.unpaired_count}
+					<p class="mt-3 text-xs text-text-muted">
+						Candidate approval across all {result.total_records} cases · {formatPercent(
+							result.target.approval_rate
+						)}
+					</p>
+				{/if}
 				{#if result.decision_shifts.length}<div
 						class="mt-5 overflow-hidden rounded-card border border-border"
 					>
@@ -212,6 +365,73 @@
 							>
 						</table>
 					</div>{/if}
+				{#if result.baselines.length}
+					<details class="mt-3 text-sm">
+						<summary class="cursor-pointer py-2 font-medium">Active versions used</summary>
+						<ul class="space-y-1 text-xs text-text-muted">
+							{#each result.baselines as baseline (baseline.strategy_version_id)}
+								<li>
+									{baseline.strategy_version} · {baseline.product_type}/{baseline.segment} · {baseline.paired_count}
+									cases
+								</li>
+							{/each}
+						</ul>
+					</details>
+				{/if}
+				{#if result.changed_cases.length}
+					<h3 class="mt-4 text-sm font-semibold">Cases with different results</h3>
+					{#each result.changed_cases.slice(0, shownChanges) as item (item.record_index)}
+						{@const nodeUrl = item.first_changed_node
+							? changedNodeUrl(item.first_changed_node)
+							: null}
+						<details class="mt-2 rounded-control border border-border p-2 text-xs">
+							<summary class="cursor-pointer font-medium"
+								>Row {item.record_index + 1} · {item.active_decision} → {item.target_decision}</summary
+							>
+							<dl class="my-2 break-words">
+								{#each item.differences as difference (difference.field)}
+									<dt class="font-semibold">{difference.field.replaceAll('_', ' ')}</dt>
+									<dd class="mb-1">
+										{JSON.stringify(difference.active)} → {JSON.stringify(difference.draft)}
+									</dd>
+								{/each}
+							</dl>
+							{#if nodeUrl}
+								<a class="text-primary-700 hover:underline" href={nodeUrl}
+									>Open {item.first_changed_node} in strategy</a
+								>
+							{:else if item.baseline_node}
+								<p>First affected active node {item.baseline_node}</p>
+							{/if}
+						</details>
+					{/each}
+					{#if shownChanges < result.changed_cases.length}
+						<Button
+							variant="outline"
+							size="sm"
+							class="mt-2"
+							onclick={() => (shownChanges += PAGE_SIZE)}>Show more cases</Button
+						>
+					{/if}
+				{/if}
+			</section>
+			<section class="rounded-card border border-border bg-surface p-4 shadow-card">
+				<h2 class="text-sm font-semibold text-text">Approval evidence</h2>
+				<p class="mt-2 text-sm">
+					{result.evidence.eligible ? 'Eligible' : 'Needs review'} ·
+					{result.evidence.expectations_passed}/{result.evidence.expectations_checked} expectations passed
+				</p>
+				{#each result.evidence.issues as issue (issue)}
+					<p class="text-xs text-text-muted">{explainEvidenceIssue(issue)}</p>
+				{/each}
+				{#if Object.keys(result.branch_coverage).length}
+					<h3 class="mt-3 text-xs font-semibold">Branch coverage</h3>
+					{#each Object.entries(result.branch_coverage) as [node, counts] (node)}
+						<p class="text-xs text-text-muted">
+							{node} · TRUE {counts.TRUE} · FALSE {counts.FALSE}
+						</p>
+					{/each}
+				{/if}
 			</section>
 			<section class="rounded-card border border-border bg-surface p-4 shadow-card">
 				<h2 class="mb-3 text-sm font-semibold text-text">Top reason codes</h2>
@@ -233,13 +453,16 @@
 							><tr
 								><th scope="col" class="px-3 py-2">Segment</th><th scope="col" class="px-3 py-2"
 									>Records</th
-								><th scope="col" class="px-3 py-2">Candidate decisions</th></tr
+								><th scope="col" class="px-3 py-2">Paired</th><th scope="col" class="px-3 py-2"
+									>Candidate decisions</th
+								></tr
 							></thead
 						><tbody
 							>{#each result.segment_impact as seg (seg.segment)}<tr class="border-t border-border"
 									><td class="px-3 py-2 font-mono">{seg.segment}</td><td class="px-3 py-2"
 										>{seg.total}</td
-									><td class="px-3 py-2 font-mono text-[11px]"
+									><td class="px-3 py-2">{seg.paired_count}</td><td
+										class="px-3 py-2 font-mono text-[11px]"
 										>{Object.entries(seg.target_decision_counts)
 											.map(([d, c]) => `${d}:${c}`)
 											.join('  ')}</td

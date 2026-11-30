@@ -145,3 +145,11 @@ lock, migration or production service change is included. Local direct-mode
 Docker build/login/CORS, both DB modes and restore have passed. Nine operator
 tests pass. CI now verifies both proxy modes independently. The standing user
 instruction authorizes normal commit/push synchronization of these changes.
+
+## Revisi integritas keputusan dan canvas, 30 November 2026
+
+- Executor memakai paket kebijakan beku dan waktu acuan. Trace baru memiliki identitas paket dan bukti replay. Strategi aktif lama dibekukan pada migrasi `1c0b883992be`.
+- Strategi motor contoh mengirim kalkulasi wajib yang gagal ke pemeriksaan manual. Perhitungan plafon dengan basis tidak tersedia mengikuti kebijakan kesalahan node.
+- Bukti persetujuan memeriksa konteks, ekspektasi, dan fingerprint. Batch menyimpan pembanding, cakupan pasangan, perbedaan kasus, dan cakupan cabang.
+- Canvas menyediakan jalur simulasi, pencarian dan fokus langkah, undo/redo, penyisipan dan sambungan tanpa drag. Inbox pemeriksa dan detail bukti dapat diakses melalui izin per peran.
+- Editor rule set dan scorecard menggunakan API versi yang sudah tersedia. Tabel memberi nama eksplisit pada prioritas baris OSCAR dan menyediakan mode Unique.

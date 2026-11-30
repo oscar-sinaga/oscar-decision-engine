@@ -43,6 +43,7 @@ export interface RequestOptions {
 	body?: unknown;
 	query?: Record<string, string | number | boolean | undefined | null>;
 	headers?: Record<string, string>;
+	signal?: AbortSignal;
 }
 
 export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -63,6 +64,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
 	const response = await fetch(url, {
 		method: options.method ?? (options.body !== undefined ? 'POST' : 'GET'),
 		headers,
+		signal: options.signal,
 		body: options.body !== undefined ? JSON.stringify(options.body) : undefined
 	});
 

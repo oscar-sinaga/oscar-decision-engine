@@ -36,6 +36,7 @@ from app.modules.auth.permissions import ALL_PERMISSIONS, DEFAULT_ROLE_PERMISSIO
 from app.modules.auth.security import hash_password
 from app.modules.features.service import catalog_seed_rows
 from app.modules.model_registry.models import RegisteredModel
+from app.modules.strategies.plan_builder import freeze_strategy_policy
 from app.shared.config import get_settings
 from app.shared.database.session import get_sessionmaker
 from app.shared.domain.enums import (
@@ -366,13 +367,15 @@ LEASEBACK_MOTOR_STEPS: list[dict[str, Any]] = [
         "type": StepType.CALCULATION,
         "name": "Derived Features",
         "reference_code": "AFFORDABILITY",
+        "on_error": StepOnError.MANUAL_REVIEW,
         "config": {
             "calculations": [
                 "vehicle.age_years",
                 "loan.ltv",
                 "affordability.estimated_installment",
                 "affordability.dti",
-            ]
+            ],
+            "required_results": ["affordability.dti", "loan.ltv", "vehicle.age_years"],
         },
     },
     {
@@ -609,6 +612,8 @@ async def seed_strategy(session: AsyncSession) -> None:
             to_node_key="end",
         )
     )
+    await session.flush()
+    await freeze_strategy_policy(session, version, source="seeded")
 
 
 async def seed_models(session: AsyncSession) -> None:

@@ -20,6 +20,7 @@ from app.modules.simulations.schemas import (
     SingleSimulationResponse,
 )
 from app.modules.simulations.service import run_batch_simulation, run_single_simulation
+from app.modules.strategies.models import StrategyVersion
 from app.shared.database import get_session
 from app.shared.domain.errors import NotFoundError
 from app.shared.utils.masking import redact
@@ -77,19 +78,24 @@ async def get_simulation(
     session: Session,
     user: User = require_permission(Permissions.SIMULATION_VIEW),
 ) -> SimulationDetailResponse:
-    simulation = await session.scalar(
-        select(Simulation)
-        .where(Simulation.simulation_id == simulation_id)
-        .options(selectinload(Simulation.results))
-    )
-    if simulation is None:
+    row = (
+        await session.execute(
+            select(Simulation, StrategyVersion.strategy_id)
+            .join(StrategyVersion, Simulation.strategy_version_id == StrategyVersion.id)
+            .where(Simulation.simulation_id == simulation_id)
+            .options(selectinload(Simulation.results))
+        )
+    ).one_or_none()
+    if row is None:
         raise NotFoundError(f"Simulation '{simulation_id}' not found")
+    simulation, strategy_id = row
     result = simulation.results[0] if simulation.results else None
     return SimulationDetailResponse(
         simulation_id=simulation.simulation_id,
         name=simulation.name,
         type=simulation.type,
         status=simulation.status,
+        strategy_id=str(strategy_id),
         strategy_version_id=str(simulation.strategy_version_id),
         compare_strategy_version_id=(
             str(simulation.compare_strategy_version_id)

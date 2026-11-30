@@ -272,3 +272,9 @@ lock, migration or production service change is included. Local direct-mode
 Docker build/login/CORS, both DB modes and restore have passed. Nine operator
 tests pass. CI now verifies both proxy modes independently. The standing user
 instruction authorizes normal commit/push synchronization of these changes.
+
+## Revisi decision engine dan canvas
+
+Perubahan ini mengimplementasikan [rencana review](REVIEW_DECISION_ENGINE_2026_11_30.md). Panduan operasional tersedia di [panduan strategi dan canvas](user-guide/06_strategies_canvas.md). Migrasi telah diuji pada PostgreSQL yang diisi oleh image sebelumnya. Revisi mengubah perilaku saat kalkulasi wajib gagal pada strategi motor contoh dan memberi identitas replay pada keputusan baru.
+
+Verifikasi lokal pada PostgreSQL 17 dan container terisolasi mencakup 394 tes backend, Ruff, mypy, 47 tes unit frontend, ESLint untuk file yang diubah dan Svelte Check. Ketiga belas skenario browser lulus pada build dengan prefix aplikasi Tencent, memakai proxy dan database uji. Alur canvas 400 px menguji simpan ulang LTV, undo dan redo, simulasi, submit, dan akses bukti oleh Risk Manager.

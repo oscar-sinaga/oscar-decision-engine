@@ -46,6 +46,11 @@ class LifecycleRequest(BaseModel):
     reason: str = ""
 
 
+class RejectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    reason: str = Field(min_length=1, max_length=1000)
+
+
 class ConfigVersionResponse(BaseModel):
     id: str
     version: int
@@ -207,6 +212,20 @@ def build_config_router(kind: ConfigKind, prefix: str, tag: str) -> APIRouter:
         version = service.get_version(kind, entity, version_id)
         return _version_response(
             await service.activate_config_version(kind, session, entity, version, user, body.reason)
+        )
+
+    @router.post("/{entity_id}/versions/{version_id}/reject", response_model=ConfigVersionResponse)
+    async def reject_version(
+        entity_id: uuid.UUID,
+        version_id: uuid.UUID,
+        body: RejectionRequest,
+        session: Session,
+        user: User = require_permission(Permissions.RULE_APPROVE),
+    ) -> ConfigVersionResponse:
+        entity = await service.get_identity(kind, session, entity_id)
+        version = service.get_version(kind, entity, version_id)
+        return _version_response(
+            await service.reject_config_version(kind, session, entity, version, user, body.reason)
         )
 
     return router

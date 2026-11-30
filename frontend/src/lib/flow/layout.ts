@@ -1,47 +1,51 @@
 import type { StrategyFlowEdge, StrategyFlowNode } from './types';
 
-const COLUMN_GAP = 260;
+const COLUMN_GAP = 280;
 const ROW_GAP = 150;
+
+export function reachableNodes(start: string, edges: StrategyFlowEdge[]): Set<string> {
+	const visited = new Set([start]);
+	const queue = [start];
+	for (const id of queue) {
+		for (const edge of edges) {
+			if (edge.source === id && !visited.has(edge.target)) {
+				visited.add(edge.target);
+				queue.push(edge.target);
+			}
+		}
+	}
+	return visited;
+}
 
 export function autoLayout(
 	nodes: StrategyFlowNode[],
 	edges: StrategyFlowEdge[]
 ): StrategyFlowNode[] {
-	if (nodes.length === 0) return [];
-	const outgoing = new Map<string, string[]>();
-	const incoming = new Map<string, number>();
-	for (const node of nodes) {
-		outgoing.set(node.id, []);
-		incoming.set(node.id, 0);
-	}
+	const outgoing = new Map(nodes.map((node) => [node.id, [] as string[]]));
+	const incoming = new Map(nodes.map((node) => [node.id, 0]));
 	for (const edge of edges) {
-		outgoing.get(edge.source)?.push(edge.target);
-		incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1);
+		if (!outgoing.has(edge.source) || !incoming.has(edge.target)) continue;
+		outgoing.get(edge.source)!.push(edge.target);
+		incoming.set(edge.target, incoming.get(edge.target)! + 1);
 	}
-	const start = nodes.find((node) => node.data.nodeType === 'START') ?? nodes[0];
-	const depth = new Map<string, number>([[start.id, 0]]);
-	const queue = [start.id];
-	while (queue.length) {
-		const source = queue.shift()!;
-		const nextDepth = (depth.get(source) ?? 0) + 1;
-		for (const target of outgoing.get(source) ?? []) {
-			if (!depth.has(target) || nextDepth > (depth.get(target) ?? 0)) {
-				depth.set(target, nextDepth);
-				queue.push(target);
-			}
+	const queue = nodes.filter((node) => incoming.get(node.id) === 0).map((node) => node.id);
+	const depth = new Map(queue.map((id) => [id, 0]));
+	for (const source of queue) {
+		const nextDepth = depth.get(source)! + 1;
+		for (const target of outgoing.get(source)!) {
+			depth.set(target, Math.max(depth.get(target) ?? 0, nextDepth));
+			const remaining = incoming.get(target)! - 1;
+			incoming.set(target, remaining);
+			if (remaining === 0) queue.push(target);
 		}
 	}
-	let fallback = Math.max(0, ...depth.values()) + 1;
-	for (const node of nodes) if (!depth.has(node.id)) depth.set(node.id, fallback++);
-	const rows = new Map<number, string[]>();
-	for (const node of nodes) {
-		const level = depth.get(node.id) ?? 0;
-		rows.set(level, [...(rows.get(level) ?? []), node.id]);
-	}
+	if (queue.length !== nodes.length) return nodes;
+
+	const rowCounts = new Map<number, number>();
 	return nodes.map((node) => {
-		const level = depth.get(node.id) ?? 0;
-		const row = rows.get(level) ?? [node.id];
-		const index = row.indexOf(node.id);
-		return { ...node, position: { x: level * COLUMN_GAP, y: index * ROW_GAP + 40 } };
+		const column = depth.get(node.id) ?? 0;
+		const row = rowCounts.get(column) ?? 0;
+		rowCounts.set(column, row + 1);
+		return { ...node, position: { x: column * COLUMN_GAP, y: row * ROW_GAP + 40 } };
 	});
 }

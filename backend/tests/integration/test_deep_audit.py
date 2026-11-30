@@ -125,7 +125,9 @@ async def test_custom_catalog_feature_reaches_production_and_simulation(
     )
     assert rule_set.status_code == 201, rule_set.text
     strategy, version = await draft_for_set(db_client, analyst, rule_set.json()["code"])
-    await submit_with_simulation(db_client, analyst, strategy["id"], version["id"])
+    await submit_with_simulation(
+        db_client, analyst, strategy["id"], version["id"], expected="MANUAL_REVIEW"
+    )
     activated = await db_client.post(
         f"/v1/strategies/{strategy['id']}/versions/{version['id']}/activate",
         headers=manager,
@@ -343,7 +345,9 @@ async def test_changed_rule_set_invalidates_simulation_then_freezes_on_submissio
         json={"simulation_id": sim.json()["simulation_id"]},
     )
     assert rejected.status_code == 422, rejected.text
-    await submit_with_simulation(db_client, analyst, strategy["id"], version["id"])
+    await submit_with_simulation(
+        db_client, analyst, strategy["id"], version["id"], expected="MANUAL_REVIEW"
+    )
     blocked = await db_client.put(
         f"/v1/rule-sets/{rs['id']}/members",
         headers=analyst,

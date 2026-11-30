@@ -22,6 +22,33 @@
 	let trace = $state<TraceResponse | null>(null);
 	let error = $state<unknown>(null);
 	let traceError = $state<unknown>(null);
+	let replay = $state<{
+		matches: boolean;
+		as_of: string;
+		original: unknown;
+		replayed: unknown;
+	} | null>(null);
+	let replayError = $state<unknown>(null);
+	let replayInput = $state('');
+	let replayBusy = $state(false);
+
+	async function runReplay() {
+		if (!trace || replayBusy) return;
+		replayBusy = true;
+		replayError = null;
+		replay = null;
+		try {
+			replay = await api(`/v1/decisions/${trace.decision_id}/replay`, {
+				method: 'POST',
+				body: replayInput.trim() ? JSON.parse(replayInput) : undefined
+			});
+			replayInput = '';
+		} catch (err) {
+			replayError = err;
+		} finally {
+			replayBusy = false;
+		}
+	}
 	let tab = $state('timeline');
 
 	$effect(() => {
@@ -158,6 +185,42 @@
 	</div>
 
 	{#if trace}
+		{#if trace.metadata.policy_fingerprint}
+			<section class="mb-4 space-y-2 rounded-card border border-border bg-surface p-4">
+				<h2 class="text-sm font-semibold">Policy and replay</h2>
+				<p class="break-all font-mono text-xs">
+					{trace.metadata.engine_version} · {trace.metadata.as_of} · {trace.metadata
+						.policy_fingerprint}
+				</p>
+				{#if trace.metadata.replay_available}
+					{#if trace.metadata.replay_requires_original_payload}
+						<label class="block text-xs"
+							>Original application JSON for this decision
+							<textarea
+								class="mt-1 block w-full rounded-control border border-border p-2 font-mono"
+								bind:value={replayInput}></textarea>
+						</label>
+					{/if}
+					<Button
+						size="sm"
+						variant="outline"
+						onclick={runReplay}
+						disabled={replayBusy ||
+							(trace.metadata.replay_requires_original_payload && !replayInput.trim())}
+						>Replay saved policy</Button
+					>
+				{:else}<p class="text-xs">Exact replay is unavailable for this decision.</p>{/if}
+				{#if replayError}<ErrorNote error={replayError} />{/if}
+				{#if replay}
+					<p role="status" class="text-sm">
+						{replay.matches
+							? 'Result matches saved decision'
+							: 'Replay differs from saved decision'}
+					</p>
+					{#if !replay.matches}<JsonBlock value={replay} />{/if}
+				{/if}
+			</section>
+		{/if}
 		<div class="mt-4">
 			<Tabs.Root bind:value={tab}>
 				<div class="mb-3 flex flex-wrap items-center justify-between gap-3">
@@ -172,7 +235,7 @@
 							variant="outline"
 							size="sm"
 							href={appPath(
-								`/strategies/${trace.strategy.strategy_id}?version=${trace.strategy.version_id ?? ''}`
+								`/strategies/${trace.strategy.strategy_id}?version=${trace.strategy.version_id ?? ''}&trace=${encodeURIComponent(trace.decision_id)}`
 							)}>View executed flow <ExternalLink size={14} /></Button
 						>{/if}
 				</div>

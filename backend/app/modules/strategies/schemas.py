@@ -36,6 +36,13 @@ def _validate_path_list(config: dict[str, Any], key: str) -> None:
         raise ValueError(f"{key} must be a list of nonempty feature paths")
 
 
+def _validate_calculation_config(config: dict[str, Any]) -> None:
+    _validate_path_list(config, "calculations")
+    _validate_path_list(config, "required_results")
+    if not set(config.get("required_results", [])).issubset(config.get("calculations", [])):
+        raise ValueError("required_results must be selected calculations")
+
+
 class StepRequest(StorageRequest):
     model_config = ConfigDict(extra="forbid")
 
@@ -51,7 +58,7 @@ class StepRequest(StorageRequest):
         if self.type is StepType.VALIDATION:
             _validate_path_list(self.config, "required_fields")
         elif self.type is StepType.CALCULATION:
-            _validate_path_list(self.config, "calculations")
+            _validate_calculation_config(self.config)
         return self
 
 
@@ -78,7 +85,7 @@ class NodeRequest(StorageRequest):
         if self.node_type is NodeType.VALIDATION:
             _validate_path_list(self.config, "required_fields")
         elif self.node_type is NodeType.CALCULATION:
-            _validate_path_list(self.config, "calculations")
+            _validate_calculation_config(self.config)
         return self
 
 
@@ -106,6 +113,7 @@ class StrategyVersionCreateRequest(StorageRequest):
     model_config = ConfigDict(extra="forbid")
 
     version_note: str = ""
+    expected_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     steps: list[StepRequest] | None = Field(default=None, max_length=MAX_GRAPH_NODES - 2)
     graph: GraphRequest | None = None
 
@@ -159,6 +167,9 @@ class StrategyVersionResponse(BaseModel):
     version: int
     status: ConfigStatus
     version_note: str
+    revision: str
+    policy_fingerprint: str | None = None
+    policy_source: str | None = None
     graph: GraphResponse
     steps: list[StepResponse] | None = None
     created_at: datetime | None

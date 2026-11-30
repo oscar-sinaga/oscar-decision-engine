@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.engine.decision_table import (
     DecisionTableConfig,
+    UniqueHitPolicyViolation,
     evaluate_decision_table,
 )
 from app.engine.dsl import (
@@ -48,6 +49,19 @@ from app.shared.domain.enums import (
 NO_DECISION_REASON_CODE = "NO_DECISION_PRODUCED"
 STEP_ERROR_REASON_CODE = "STEP_EXECUTION_ERROR"
 MAX_GRAPH_VISITS = 200
+ENGINE_VERSION = "oscar-graph-v2"
+
+
+class RequiredCalculationUnavailable(ValueError):
+    def __init__(self, feature: str) -> None:
+        self.feature = feature
+        super().__init__("Required derived feature could not be calculated")
+
+
+class LimitFormulaInputUnavailable(ValueError):
+    def __init__(self, feature: str) -> None:
+        self.feature = feature
+        super().__init__("Limit formula requires a positive numeric input")
 
 
 class ResolvedRule(BaseModel):
@@ -193,6 +207,7 @@ class ExecutionResult(BaseModel):
     validation_failures: list[ValidationFailure]
     latency_ms: int
     executed_at: str
+    as_of: str
 
 
 def most_severe(candidates: list[DecisionType]) -> DecisionType | None:
@@ -202,8 +217,9 @@ def most_severe(candidates: list[DecisionType]) -> DecisionType | None:
 
 
 class _ExecutionContext:
-    def __init__(self, features: dict[str, Any]) -> None:
+    def __init__(self, features: dict[str, Any], as_of: datetime) -> None:
         self.features = features
+        self.as_of = as_of
         self.candidates: list[DecisionType] = []
         self.reason_codes: list[str] = []
         self.errors: list[dict[str, Any]] = []
@@ -222,14 +238,20 @@ class _ExecutionContext:
         self.add_reason(reason_code)
 
 
-def run_strategy(plan: ExecutablePlan, payload: dict[str, Any]) -> ExecutionResult:
+def run_strategy(
+    plan: ExecutablePlan, payload: dict[str, Any], *, as_of: datetime | None = None
+) -> ExecutionResult:
     # Existing engine fixtures may mutate ``steps`` after construction. Keep
     # that compatibility path deterministic while native graph plans ignore it.
     plan._normalize_legacy_steps()
     started = time.perf_counter()
     executed_at = datetime.now(UTC)
+    effective_time = as_of or executed_at
+    if effective_time.utcoffset() is None:
+        raise ValueError("The policy reference time must include a time zone")
+    effective_time = effective_time.astimezone(UTC)
     context = _ExecutionContext(
-        build_base_features(payload, payload_paths=plan.payload_feature_types)
+        build_base_features(payload, payload_paths=plan.payload_feature_types), effective_time
     )
     if plan.payload_feature_types is not None:
         context.validation_failures = [
@@ -345,6 +367,7 @@ def run_strategy(plan: ExecutablePlan, payload: dict[str, Any]) -> ExecutionResu
         validation_failures=context.validation_failures,
         latency_ms=int((time.perf_counter() - started) * 1000),
         executed_at=executed_at.isoformat(),
+        as_of=effective_time.isoformat(),
     )
 
 
@@ -396,11 +419,14 @@ def _run_calculation_step(
 ) -> tuple[StepStatus, dict[str, Any]]:
     calculated: dict[str, Any] = {}
     for code in step.config.get("calculations", []):
-        value = compute_derived_feature(code, context.features)
+        value = compute_derived_feature(code, context.features, now=context.as_of)
         if value is not None and not finite_number(value):
             raise ValueError("Derived feature calculation produced a non-finite value")
         context.features[code] = value
         calculated[code] = value
+    for code in step.config.get("required_results", []):
+        if calculated.get(code) is None:
+            raise RequiredCalculationUnavailable(code)
     return StepStatus.PASSED, {"calculated": calculated}
 
 
@@ -554,9 +580,11 @@ def _run_decision_table_step(
     reason_code = output.reason_code
     approved_limit = output.approved_limit
     if output.approved_limit_pct_of is not None:
-        base = context.features.get(output.approved_limit_pct_of.field)
-        if isinstance(base, (int, float)) and not isinstance(base, bool):
-            approved_limit = round(float(base) * output.approved_limit_pct_of.pct, 2)
+        field = output.approved_limit_pct_of.field
+        base = context.features.get(field)
+        if not finite_number(base) or base <= 0:
+            raise LimitFormulaInputUnavailable(field)
+        approved_limit = round(float(base) * output.approved_limit_pct_of.pct, 2)
 
     if approved_limit is not None and (
         not finite_number(approved_limit) or not 0 <= approved_limit < 1e16
@@ -600,12 +628,16 @@ def _run_decision_table_step(
 def _apply_step_error(
     step: StepPlan, context: _ExecutionContext, exc: Exception
 ) -> tuple[StepStatus, dict[str, Any]]:
-    error_record = {
+    error_record: dict[str, Any] = {
         "step_order": step.order,
         "step_name": step.name,
         "error_type": type(exc).__name__,
         "on_error": step.on_error.value,
     }
+    if isinstance(exc, (RequiredCalculationUnavailable, LimitFormulaInputUnavailable)):
+        error_record["feature"] = exc.feature
+    if isinstance(exc, UniqueHitPolicyViolation):
+        error_record["matched_row_indices"] = exc.row_indices
     context.errors.append(error_record)
     if step.on_error is StepOnError.MANUAL_REVIEW:
         context.add_candidate(DecisionType.MANUAL_REVIEW, STEP_ERROR_REASON_CODE)

@@ -132,6 +132,19 @@ Customer-facing reason should be controlled by reason code governance, not gener
 
 - A decision trace explains one decision; it is not a generic application log.
 - Technical logs diagnose runtime operations and must not duplicate raw trace payloads.
+
+## 8. Replay Evidence
+
+New traces capture the frozen policy fingerprint, engine version, and
+reference time. Replay checks that version and fingerprint before evaluating
+the matching governed inputs and comparing stable outputs. Trace metadata
+indicates whether the original request is needed because masking removed a
+governed input. The input check uses a keyed digest, so the signing key used
+at capture must still be available.
+
+Traces predating the frozen package migration retain their original content
+and show replay as unavailable. The original trace and decision stay
+append-only. The replay request adds an audit event to record the comparison.
 - Business audit events prove user/system state changes and governance actions.
 - The three layers are linked by request/correlation IDs and entity identifiers.
 - Trace access is permission-controlled and masked by default.

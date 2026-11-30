@@ -56,6 +56,7 @@ async def submit_with_simulation(
     analyst: dict[str, str],
     strategy_id: str,
     version_id: str,
+    expected: str = "APPROVE_WITH_CONDITION",
 ) -> None:
     """Run a single simulation of the version, then submit for approval with it attached.
 
@@ -63,11 +64,16 @@ async def submit_with_simulation(
     """
     from tests.integration.test_decision_runtime import lease_back_motor_payload
 
+    strategy = await client.get(f"/v1/strategies/{strategy_id}", headers=analyst)
+    assert strategy.status_code == 200, strategy.text
     sim = await client.post(
         "/v1/simulations/single",
         json={
-            "application_payload": lease_back_motor_payload(),
+            "application_payload": lease_back_motor_payload(
+                product_type=strategy.json()["product_type"], segment=strategy.json()["segment"]
+            ),
             "strategy_version_id": version_id,
+            "expected": {"decision": expected},
         },
         headers=analyst,
     )
@@ -357,3 +363,42 @@ async def test_rule_set_management(db_client: AsyncClient) -> None:
     async with get_sessionmaker()() as session:
         events = (await session.scalars(select(AuditLog).where(AuditLog.entity_id == code))).all()
     assert {e.event_type for e in events} == {"RULE_SET_CREATED", "RULE_SET_MEMBERS_UPDATED"}
+
+
+async def test_draft_revision_rejects_stale_save_and_submit(db_client: AsyncClient) -> None:
+    analyst = await login(db_client, "riskanalyst")
+    created = await db_client.post("/v1/strategies", json=_strategy_body(), headers=analyst)
+    assert created.status_code == 201, created.text
+    base = f"/v1/strategies/{created.json()['id']}/versions"
+    draft = await db_client.post(base, json={"steps": VALID_STEPS}, headers=analyst)
+    assert draft.status_code == 201, draft.text
+    payload = draft.json()
+    endpoint = f"{base}/{payload['id']}"
+
+    first_edit = await db_client.put(
+        endpoint,
+        json={
+            "steps": VALID_STEPS,
+            "version_note": "First",
+            "expected_revision": payload["revision"],
+        },
+        headers=analyst,
+    )
+    assert first_edit.status_code == 200, first_edit.text
+    assert first_edit.json()["revision"] != payload["revision"]
+    second_edit = await db_client.put(
+        endpoint,
+        json={
+            "steps": VALID_STEPS,
+            "version_note": "Second",
+            "expected_revision": payload["revision"],
+        },
+        headers=analyst,
+    )
+    assert second_edit.status_code == 409, second_edit.text
+    stale_submit = await db_client.post(
+        f"{endpoint}/submit-approval",
+        json={"expected_revision": payload["revision"]},
+        headers=analyst,
+    )
+    assert stale_submit.status_code == 409, stale_submit.text

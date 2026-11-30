@@ -77,7 +77,10 @@
 		if (!confirmation.ok) return;
 		actionError = null;
 		try {
-			await api(`/v1/models/${model.id}`, { method: 'PATCH', body: { active: !model.active } });
+			await api(`/v1/models/${model.id}`, {
+				method: 'PATCH',
+				body: { active: !model.active, reason: confirmation.reason }
+			});
 			await load();
 			toast.success(model.active ? 'Model version retired' : 'Model version reactivated');
 		} catch (err) {

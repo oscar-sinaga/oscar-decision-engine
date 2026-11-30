@@ -13,11 +13,17 @@ from app.modules.auth.dependencies import require_permission
 from app.modules.auth.models import User
 from app.modules.auth.permissions import Permissions
 from app.modules.decisions.models import Application, Decision
-from app.modules.decisions.schemas import DecisionRequest, DecisionResponse, TraceResponse
+from app.modules.decisions.schemas import (
+    DecisionReplayResponse,
+    DecisionRequest,
+    DecisionResponse,
+    TraceResponse,
+)
 from app.modules.decisions.service import (
     build_decision_response,
     build_trace_response,
     execute_decision,
+    replay_decision,
 )
 from app.shared.database import get_session
 from app.shared.domain.enums import DecisionType, ProductType
@@ -150,3 +156,14 @@ async def get_decision_trace(
     )
     await session.commit()
     return trace
+
+
+@router.post("/{decision_id}/replay", response_model=DecisionReplayResponse)
+async def replay_decision_trace(
+    decision_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    body: DecisionRequest | None = None,
+    user: User = require_permission(Permissions.DECISION_TRACE_VIEW),
+) -> DecisionReplayResponse:
+    decision = await _get_decision(session, decision_id)
+    return await replay_decision(session, decision, body, user)

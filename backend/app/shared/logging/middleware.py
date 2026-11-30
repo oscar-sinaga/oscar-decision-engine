@@ -14,6 +14,7 @@ import time
 from typing import Any
 
 from app.shared.logging.context import set_correlation_context
+from app.shared.logging.decision_metrics import DecisionHttpMetrics
 from app.shared.logging.logger import get_logger
 from app.shared.utils.ids import new_correlation_id, new_request_id, sanitize_correlation_id
 
@@ -32,8 +33,9 @@ def _header(scope: dict[str, Any], name: bytes) -> str | None:
 
 
 class CorrelationMiddleware:
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: Any, decision_metrics: DecisionHttpMetrics | None = None) -> None:
         self.app = app
+        self.decision_metrics = decision_metrics
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -73,6 +75,14 @@ class CorrelationMiddleware:
                 await _send_error_response(send, correlation_id, request_id)
             finally:
                 duration_ms = round((time.perf_counter() - started_at) * 1000, 2)
+                path = scope.get("path", "").removeprefix(scope.get("root_path", "")).rstrip("/")
+                if (
+                    self.decision_metrics is not None
+                    and scope.get("method") == "POST"
+                    and path == "/v1/decisions"
+                    and status_code is not None
+                ):
+                    self.decision_metrics.record(duration_ms)
                 logger.info(
                     "http.request",
                     extra={

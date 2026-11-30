@@ -52,9 +52,9 @@ Monospace textarea; debounced `POST /v1/expressions/validate` → inline status 
 
 - **List page**: code, name, active/latest version, status (mirrors rules list).
 - **Grid editor** (draft versions): columns = condition inputs (add column → feature picker incl. `outputs.*`; per-column operator default `=`, editable per cell) + output columns (decision, risk_grade, approved_limit, approved_tenor_months, pricing_rate, reason_code — shown as typed cells); rows = add/duplicate/delete/reorder; cell inputs typed as §1.2; blank condition cell = "any" (renders `*`).
-- **Hit policy** selector (FIRST_MATCH / PRIORITY; PRIORITY shows a priority column).
-- **Overlap warnings** from the version response render as row badges + banner (non-blocking, matching backend behavior).
-- Human-readable row summary on hover; JSON tab demoted as in rules; lifecycle buttons unchanged.
+- **Hit policy** offers First match, OSCAR row priority, and Unique match. Row priority uses the smallest numeric priority and breaks ties by row order.
+- **Table checks** render saved warnings with links that focus affected rows. Overlap, skipped rows, uncovered numeric ranges and limited analysis are distinguishable.
+- Hover shows a readable row summary. Submission requires a saved draft. The checker can reject a pending table with an audit reason.
 
 ## 4. Catalog screens (extend existing)
 
@@ -71,3 +71,11 @@ Monospace textarea; debounced `POST /v1/expressions/validate` → inline status 
 ## 6. Vitest / Playwright expectations (detail in `10_test_plan.md`)
 
 Vitest: rule-format round-trip (JSON↔builder), sql-preview renderer parity cases, graph serialization helpers. Playwright: the PRD §6 journey (catalog → statement rule → classification rules → grid table → canvas with condition → govern → decide → trace), plus expression-permission denial.
+
+## Canvas, evidence, and component editor revision
+
+The analyst can insert steps on a selected connection, connect nodes through the inspector, search and focus a step, and undo or redo edits. A 400 px viewport gives the canvas the main space and opens the inspector on selection. A revision token prevents an older tab from overwriting a saved draft.
+
+The simulation panel runs the saved revision, accepts expected decisions and reasons, and marks the executed path. The comparison shows graph edits, changes in component versions, and results for the same application. The dependency view shows the resolved inputs and outputs. The approvals inbox links to saved evidence by ID and uses the checker’s permissions. Rule Sets and Scorecards have dedicated authoring pages.
+
+See [strategy and canvas workflow](../user-guide/06_strategies_canvas.md) for the analyst and checker sequence.

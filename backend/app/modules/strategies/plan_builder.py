@@ -3,6 +3,7 @@
 import hashlib
 import json
 import uuid
+from typing import Any
 
 from pydantic import TypeAdapter
 from sqlalchemy import select
@@ -27,6 +28,11 @@ from app.modules.scorecards.models import (
     DecisionTableVersion,
     Scorecard,
     ScorecardVersion,
+)
+from app.modules.scorecards.service import (
+    DECISION_TABLE_KIND,
+    SCORECARD_KIND,
+    validate_feature_references,
 )
 from app.modules.strategies.models import Strategy, StrategyNode, StrategyVersion
 from app.shared.domain.enums import ConfigStatus, FeatureSource, NodeType
@@ -80,12 +86,60 @@ async def get_strategy_version(
 
 async def build_plan(session: AsyncSession, strategy_version: StrategyVersion) -> ExecutablePlan:
     await lock_policy(session, strategy_version, shared=True)
+    if strategy_version.policy_snapshot is not None:
+        return _read_snapshot(strategy_version.policy_snapshot)
+    if strategy_version.status in (ConfigStatus.ACTIVE, ConfigStatus.RETIRED):
+        raise ConfigurationError(
+            "Published strategy has no frozen policy. Create and approve a new draft."
+        )
+    return await _resolve_current_plan(session, strategy_version)
+
+
+async def freeze_strategy_policy(
+    session: AsyncSession, strategy_version: StrategyVersion, *, source: str
+) -> str:
+    """Store exactly the executable policy validated in the current writer transaction."""
+    await lock_policy(session, strategy_version)
+    if strategy_version.policy_snapshot is not None:
+        return plan_fingerprint(_read_snapshot(strategy_version.policy_snapshot))
+    plan = await _resolve_current_plan(
+        session, strategy_version, allow_legacy_missing_rules=source == "migration"
+    )
+    if source == "activation":
+        for node in plan.nodes.values():
+            if node.decision_table is not None:
+                await validate_feature_references(
+                    DECISION_TABLE_KIND, session, node.decision_table.model_dump(mode="json")
+                )
+            if node.scorecard is not None:
+                await validate_feature_references(
+                    SCORECARD_KIND, session, node.scorecard.model_dump(mode="json")
+                )
+    fingerprint = plan_fingerprint(plan)
+    strategy_version.policy_snapshot = {
+        "format": 1,
+        "source": source,
+        "fingerprint": fingerprint,
+        "plan": _serialize_plan(plan),
+    }
+    await session.flush()
+    return fingerprint
+
+
+async def _resolve_current_plan(
+    session: AsyncSession,
+    strategy_version: StrategyVersion,
+    *,
+    allow_legacy_missing_rules: bool = False,
+) -> ExecutablePlan:
     await session.refresh(strategy_version, ["strategy", "nodes", "edges"])
     strategy = strategy_version.strategy
     nodes: dict[str, NodePlan] = {}
     start_keys: list[str] = []
     for stored in strategy_version.nodes:
-        node = await _build_node(session, stored)
+        node = await _build_node(
+            session, stored, allow_legacy_missing_rules=allow_legacy_missing_rules
+        )
         nodes[node.node_key] = node
         if node.node_type is NodeType.START:
             start_keys.append(node.node_key)
@@ -114,7 +168,9 @@ async def build_plan(session: AsyncSession, strategy_version: StrategyVersion) -
     )
 
 
-async def _build_node(session: AsyncSession, stored: StrategyNode) -> NodePlan:
+async def _build_node(
+    session: AsyncSession, stored: StrategyNode, *, allow_legacy_missing_rules: bool
+) -> NodePlan:
     config = stored.config_json or {}
     node_type = NodeType(stored.node_type)
     plan = NodePlan(
@@ -131,7 +187,9 @@ async def _build_node(session: AsyncSession, stored: StrategyNode) -> NodePlan:
             raise ConfigurationError(f"Condition node '{stored.node_key}' has no condition")
         plan.condition = _CONDITION_ADAPTER.validate_python(raw)
     elif node_type is NodeType.RULE_SET:
-        plan.rules = await _resolve_rule_set(session, stored.reference_code)
+        plan.rules = await _resolve_rule_set(
+            session, stored.reference_code, allow_legacy_missing_rules=allow_legacy_missing_rules
+        )
     elif node_type is NodeType.DECISION_TABLE:
         plan.decision_table, plan.reference_version = await _resolve_decision_table(
             session, stored.reference_code
@@ -144,7 +202,7 @@ async def _build_node(session: AsyncSession, stored: StrategyNode) -> NodePlan:
 
 
 async def _resolve_rule_set(
-    session: AsyncSession, reference_code: str | None
+    session: AsyncSession, reference_code: str | None, *, allow_legacy_missing_rules: bool
 ) -> list[ResolvedRule]:
     rule_set = await session.scalar(
         select(RuleSet)
@@ -153,6 +211,8 @@ async def _resolve_rule_set(
     )
     if rule_set is None:
         raise ConfigurationError(f"Rule set '{reference_code}' not found")
+    if not rule_set.members and not allow_legacy_missing_rules:
+        raise ConfigurationError(f"Rule set '{reference_code}' has no members")
 
     resolved: list[ResolvedRule] = []
     for member in sorted(rule_set.members, key=lambda item: item.execution_order):
@@ -166,7 +226,9 @@ async def _resolve_rule_set(
             .limit(1)
         )
         if version is None:
-            continue
+            if allow_legacy_missing_rules:
+                continue
+            raise ConfigurationError(f"Rule '{member.rule.rule_code}' has no active version")
         definition: BranchedRuleDefinition | ExpressionRuleDefinition
         if version.rule_kind == "EXPRESSION":
             raw_ast = version.condition_json.get("expression_ast")
@@ -237,6 +299,33 @@ async def _resolve_scorecard(
 def plan_fingerprint(plan: ExecutablePlan) -> str:
     """Bind simulation evidence to the resolved graph, catalog and dependency versions."""
     canonical = json.dumps(
-        plan.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), allow_nan=False
+        _serialize_plan(plan), sort_keys=True, separators=(",", ":"), allow_nan=False
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _serialize_plan(plan: ExecutablePlan) -> dict[str, Any]:
+    # A JSON object cannot distinguish the unlabeled None key from a string label.
+    snapshot = plan.model_dump(mode="json", by_alias=True, exclude_unset=True, exclude={"edges"})
+    snapshot["edges"] = sorted(
+        (source, label or "", target)
+        for source, outgoing in plan.edges.items()
+        for label, target in outgoing.items()
+    )
+    return snapshot
+
+
+def _read_snapshot(snapshot: dict[str, Any]) -> ExecutablePlan:
+    if snapshot.get("format") != 1 or not isinstance(snapshot.get("plan"), dict):
+        raise ConfigurationError("Stored policy snapshot format is unsupported")
+    dumped = snapshot["plan"]
+    edges: dict[str, dict[str | None, str]] = {}
+    try:
+        for source, label, target in dumped["edges"]:
+            edges.setdefault(source, {})[label or None] = target
+        plan = ExecutablePlan.model_validate({**dumped, "edges": edges})
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ConfigurationError("Stored policy snapshot is malformed") from exc
+    if plan_fingerprint(plan) != snapshot.get("fingerprint"):
+        raise ConfigurationError("Stored policy snapshot fingerprint is invalid")
+    return plan

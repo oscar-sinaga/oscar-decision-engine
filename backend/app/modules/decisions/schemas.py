@@ -1,5 +1,6 @@
 """Runtime Decision API schemas (docs/07 §2–3)."""
 
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -87,3 +88,13 @@ class TraceResponse(BaseModel):
     errors: list[dict[str, Any]]
     metadata: dict[str, Any]
     created_at: str
+
+
+class DecisionReplayResponse(BaseModel):
+    decision_id: str
+    policy_fingerprint: str
+    engine_version: str
+    as_of: datetime
+    matches: bool
+    original: dict[str, Any]
+    replayed: dict[str, Any]

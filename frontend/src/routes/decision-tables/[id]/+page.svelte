@@ -3,6 +3,7 @@
 	import { api, ApiError } from '$lib/api/client';
 	import type { ConfigEntity, ConfigVersion, Meta, ReasonCode } from '$lib/api/types';
 	import { auth } from '$lib/auth.svelte';
+	import { canonical } from '$lib/flow/evidence';
 	import ErrorNote from '$lib/components/ErrorNote.svelte';
 	import FeaturePicker from '$lib/components/FeaturePicker.svelte';
 	import JsonBlock from '$lib/components/JsonBlock.svelte';
@@ -31,18 +32,21 @@
 	let error = $state<unknown>(null);
 	let notice = $state('');
 	let busy = $state(false);
+	let saved = $state('');
 
 	let selectedVersion = $derived(
 		entity?.versions.find((version) => version.id === selectedVersionId) ?? null
 	);
 	let editable = $derived(selectedVersion?.status === 'DRAFT' && auth.hasPermission('rule.create'));
 	let configPreview = $derived(gridToConfig(grid));
+	const dirty = $derived(canonical({ config: configPreview, note: versionNote }) !== saved);
 	let featureOptions = $derived(meta?.features ?? []);
 
 	function applyVersion(version: ConfigVersion) {
 		selectedVersionId = version.id;
 		grid = configToGrid(version.config);
 		versionNote = version.version_note ?? '';
+		saved = canonical({ config: gridToConfig(grid), note: versionNote });
 		notice = '';
 	}
 
@@ -166,11 +170,7 @@
 	}
 
 	function warningForRow(index: number): boolean {
-		return Boolean(
-			selectedVersion?.warnings.some(
-				(warning) => warning.warning === 'OVERLAPPING_ROWS' && warning.rows?.includes(index)
-			)
-		);
+		return Boolean(selectedVersion?.warnings.some((warning) => warning.rows?.includes(index)));
 	}
 
 	async function save() {
@@ -184,7 +184,7 @@
 				{ method: 'PUT', body: { config: configPreview, version_note: versionNote } }
 			);
 			await load(selectedVersion.id);
-			notice = 'Draft saved. Overlap warnings have been refreshed.';
+			notice = 'Draft saved. Table checks have been refreshed.';
 			toast.success('Decision table draft saved');
 		} catch (err) {
 			error = err;
@@ -195,7 +195,7 @@
 	}
 
 	async function submitApproval() {
-		if (!selectedVersion) return;
+		if (!selectedVersion || dirty) return;
 		busy = true;
 		try {
 			await api<ConfigVersion>(
@@ -213,24 +213,27 @@
 		}
 	}
 
-	async function activate() {
+	async function activate(action: 'activate' | 'reject' = 'activate') {
 		if (!selectedVersion) return;
 		const confirmation = await confirmAction({
-			title: 'Activate decision table version?',
-			body: 'This version will become available to active strategies.',
-			confirmLabel: 'Activate',
+			title:
+				action === 'activate'
+					? 'Activate decision table version?'
+					: 'Reject decision table version?',
+			body: entity?.name ?? '',
+			confirmLabel: action === 'activate' ? 'Activate' : 'Reject',
 			requireReason: true
 		});
 		if (!confirmation.ok) return;
 		busy = true;
 		try {
 			await api<ConfigVersion>(
-				`/v1/decision-tables/${page.params.id}/versions/${selectedVersion.id}/activate`,
+				`/v1/decision-tables/${page.params.id}/versions/${selectedVersion.id}/${action}`,
 				{ body: { reason: confirmation.reason ?? '' } }
 			);
 			await load(selectedVersion.id);
-			notice = 'Version activated.';
-			toast.success('Decision table activated');
+			notice = action === 'activate' ? 'Version activated.' : 'Version rejected.';
+			toast.success(notice);
 		} catch (err) {
 			error = err;
 			toast.error(err instanceof ApiError ? err.message : 'Could not activate decision table');
@@ -325,14 +328,19 @@
 				>
 				<button
 					class="rounded-control border border-border bg-surface px-3 py-2 text-xs font-semibold text-text hover:bg-surface-muted disabled:opacity-50"
-					disabled={busy}
+					disabled={busy || dirty}
 					onclick={submitApproval}>Submit approval</button
 				>
 			{:else if selectedVersion.status === 'PENDING_APPROVAL' && auth.hasPermission('rule.approve')}
 				<button
 					class="rounded-control bg-success px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
 					disabled={busy}
-					onclick={activate}>Activate</button
+					onclick={() => activate()}>Activate</button
+				>
+				<button
+					class="rounded-control border border-border px-3 py-2 text-xs font-semibold"
+					disabled={busy}
+					onclick={() => activate('reject')}>Reject</button
 				>
 			{:else if !entity.versions.some((version) => version.status === 'DRAFT' || version.status === 'PENDING_APPROVAL') && auth.hasPermission('rule.create')}
 				<button
@@ -344,6 +352,9 @@
 		</div>
 	</div>
 
+	{#if editable && dirty}<p class="mb-3 text-xs text-warning" role="status">
+			Unsaved changes. Save the draft before submitting it.
+		</p>{/if}
 	{#if tab === 'json'}
 		<section class="rounded-card border border-border bg-surface p-4 shadow-card">
 			<h2 class="mb-3 text-sm font-semibold text-text">Generated configuration</h2>
@@ -360,8 +371,8 @@
 							disabled={!editable}
 							onchange={touch}
 							><option value="FIRST_MATCH">FIRST MATCH</option><option value="PRIORITY"
-								>PRIORITY</option
-							></select
+								>OSCAR row priority</option
+							><option value="UNIQUE">Unique match</option></select
 						></label
 					>
 					<label class="text-xs font-medium text-text-muted"
@@ -406,13 +417,32 @@
 					>
 				</div>
 			</section>
+			{#if grid.hitPolicy === 'PRIORITY'}
+				<p class="rounded-card border border-border bg-surface px-4 py-2 text-xs text-text-muted">
+					The lowest row priority wins. Ties are decided by the current row order.
+				</p>
+			{/if}
 			{#if selectedVersion.warnings.length}<div
 					class="rounded-card border border-warning/25 bg-warning-bg px-4 py-3 text-xs text-warning"
 					role="status"
 				>
-					<strong>Overlap warning.</strong>
-					{selectedVersion.warnings.length} row pair(s) may match the same input; the selected hit policy
-					determines the winner.
+					<strong>Table checks for the saved version</strong>
+					<ul class="mt-2 space-y-1">
+						{#each selectedVersion.warnings as warning, index (index)}
+							<li>
+								{warning.warning.replaceAll('_', ' ')}
+								{warning.detail ?? ''}
+								{#each warning.rows ?? [] as row (row)}
+									<button
+										type="button"
+										class="ml-1 underline"
+										onclick={() => document.getElementById(`decision-row-${row}`)?.focus()}
+										>Row {row + 1}</button
+									>
+								{/each}
+							</li>
+						{/each}
+					</ul>
 				</div>{/if}
 			<section class="rounded-card border border-border bg-surface p-3 shadow-card">
 				<div class="flex flex-wrap items-end gap-2">
@@ -441,7 +471,7 @@
 								>Row</th
 							>{#if grid.hitPolicy === 'PRIORITY'}<th
 									scope="col"
-									class="w-20 border-b border-r border-border px-2 py-2">Priority</th
+									class="w-20 border-b border-r border-border px-2 py-2">Row priority</th
 								>{/if}
 							{#each grid.columns as column, columnIndex (column.path)}<th
 									scope="col"
@@ -474,6 +504,8 @@
 					>
 					<tbody
 						>{#each grid.rows as row, rowIndex (row.key)}<tr
+								id={`decision-row-${rowIndex}`}
+								tabindex="-1"
 								class={warningForRow(rowIndex) ? 'bg-warning-bg' : 'bg-surface'}
 								title={rowSummary(row, grid.columns)}
 							>

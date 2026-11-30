@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { StrategyGraph } from '$lib/api/types';
 import { autoLayout } from './layout';
-import { flowToGraph, graphToFlow, validateFlowGraph } from './serializers';
+import { flowToGraph, graphSignature, graphToFlow, validateFlowGraph } from './serializers';
 
 const graph: StrategyGraph = {
 	nodes: [
@@ -106,5 +106,50 @@ describe('strategy graph serializers', () => {
 		const start = laidOut.find((node) => node.id === 'start')!;
 		const condition = laidOut.find((node) => node.id === 'condition')!;
 		expect(condition.position.x).toBeGreaterThan(start.position.x);
+	});
+
+	it('detects a cycle and returns the original positions from auto-layout', () => {
+		const flow = graphToFlow({
+			...graph,
+			edges: [...graph.edges, { from: 'end-true', to: 'condition', label: null }]
+		});
+		expect(
+			validateFlowGraph(flow.nodes, flow.edges).some((issue) => issue.issue.includes('cycle'))
+		).toBe(true);
+		expect(autoLayout(flow.nodes, flow.edges)).toBe(flow.nodes);
+	});
+
+	it('compares the policy separately from the layout and JSON field order', () => {
+		const moved = {
+			...graph,
+			nodes: [...graph.nodes].reverse().map((node) => ({
+				...node,
+				position: { x: node.position.x + 200, y: node.position.y }
+			})),
+			edges: [...graph.edges].reverse()
+		};
+		expect(graphSignature(moved, false)).toBe(graphSignature(graph, false));
+		expect(graphSignature(moved)).not.toBe(graphSignature(graph));
+	});
+
+	it('reports a legacy calculation without silently changing the executed configuration', () => {
+		const flow = graphToFlow({
+			...graph,
+			nodes: [
+				...graph.nodes,
+				{
+					...graph.nodes[1],
+					node_key: 'ratios',
+					node_type: 'CALCULATION',
+					config: { derived_features: ['affordability.dti'], calculations: ['loan.ltv'] }
+				}
+			]
+		});
+		expect(validateFlowGraph(flow.nodes, flow.edges)).toContainEqual(
+			expect.objectContaining({ nodeKey: 'ratios', warning: true })
+		);
+		expect(flowToGraph(flow.nodes, flow.edges).nodes.at(-1)?.config.calculations).toEqual([
+			'loan.ltv'
+		]);
 	});
 });

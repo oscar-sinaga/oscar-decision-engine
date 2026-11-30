@@ -5,6 +5,7 @@ Rows hold leaf conditions (implicitly ANDed) and one output. Hit policies:
 
 - ``FIRST_MATCH``: rows evaluated in listed order, first matching row wins;
 - ``PRIORITY``: rows evaluated in ascending ``priority`` (lower wins first).
+- ``UNIQUE``: at most one matching row; multiple matches take the step error path.
 """
 
 from datetime import date
@@ -15,13 +16,20 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 from app.engine.dsl import Condition
 from app.engine.evaluator import evaluate_condition
-from app.engine.input_validation import iso_date
+from app.engine.input_validation import finite_number, iso_date
 from app.shared.domain.enums import DecisionType
 
 
 class HitPolicy(StrEnum):
     FIRST_MATCH = "FIRST_MATCH"
     PRIORITY = "PRIORITY"
+    UNIQUE = "UNIQUE"
+
+
+class UniqueHitPolicyViolation(ValueError):
+    def __init__(self, row_indices: list[int]) -> None:
+        self.row_indices = row_indices
+        super().__init__("Multiple rows matched under the UNIQUE hit policy")
 
 
 class LimitFromField(BaseModel):
@@ -72,6 +80,13 @@ class TableEvaluation(BaseModel):
     row_details: list[dict[str, Any]]
 
 
+def _ordered_rows(config: DecisionTableConfig) -> list[tuple[int, TableRow]]:
+    indexed = list(enumerate(config.rows))
+    if config.hit_policy is HitPolicy.PRIORITY:
+        indexed.sort(key=lambda pair: pair[1].priority)
+    return indexed
+
+
 def parse_decision_table_config(config_json: dict[str, Any]) -> DecisionTableConfig:
     return DecisionTableConfig.model_validate(config_json)
 
@@ -79,12 +94,9 @@ def parse_decision_table_config(config_json: dict[str, Any]) -> DecisionTableCon
 def evaluate_decision_table(
     config: DecisionTableConfig, features: dict[str, Any]
 ) -> TableEvaluation:
-    ordered = list(enumerate(config.rows))
-    if config.hit_policy is HitPolicy.PRIORITY:
-        ordered.sort(key=lambda pair: pair[1].priority)
-
     row_details: list[dict[str, Any]] = []
-    for index, row in ordered:
+    hits: list[tuple[int, TableOutput]] = []
+    for index, row in _ordered_rows(config):
         condition_details = []
         matched = True
         for condition in row.conditions:
@@ -100,9 +112,17 @@ def evaluate_decision_table(
             }
         )
         if matched:
-            return TableEvaluation(
-                matched=True, row_index=index, output=row.output, row_details=row_details
-            )
+            hits.append((index, row.output))
+            if config.hit_policy is not HitPolicy.UNIQUE:
+                break
+
+    if len(hits) > 1:
+        raise UniqueHitPolicyViolation([index for index, _ in hits])
+    if hits:
+        index, output = hits[0]
+        return TableEvaluation(
+            matched=True, row_index=index, output=output, row_details=row_details
+        )
 
     fallback = TableOutput(
         decision=config.no_match_decision, reason_code=config.no_match_reason_code
@@ -123,6 +143,82 @@ def find_overlapping_rows(config: DecisionTableConfig) -> list[tuple[int, int]]:
             if _rows_may_overlap(config.rows[i], config.rows[j]):
                 overlaps.append((i, j))
     return overlaps
+
+
+def analyze_table_coverage(config: DecisionTableConfig) -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    if config.hit_policy is not HitPolicy.UNIQUE:
+        earlier: list[tuple[int, set[str]]] = []
+        for index, row in _ordered_rows(config):
+            predicates = {condition.model_dump_json() for condition in row.conditions}
+            for previous, required in earlier:
+                if required <= predicates:
+                    findings.append(
+                        {
+                            "warning": "SHADOWED_ROW",
+                            "rows": [previous, index],
+                            "detail": "An earlier evaluated row already matches these conditions",
+                        }
+                    )
+                    break
+            earlier.append((index, predicates))
+
+    # Analyse bounded gaps only for an interval table on one numeric input. The declared
+    # fallback handles all no-match inputs, including values outside configured intervals.
+    if any(not row.conditions for row in config.rows):
+        return findings
+    fields = {condition.field for row in config.rows for condition in row.conditions}
+    intervals = [_numeric_interval(row) for row in config.rows]
+    if len(fields) == 1 and all(interval is not None for interval in intervals):
+        glued_end: float = float("-inf")
+        glued_end_included = False
+        glued_row: int | None = None
+        ordered_intervals = sorted(
+            (lower, not lower_included, upper, upper_included, index)
+            for index, interval in enumerate(intervals)
+            if interval is not None
+            for lower, lower_included, upper, upper_included in [interval]
+        )
+        for lower, lower_excluded, upper, upper_included, index in ordered_intervals:
+            gap = lower > glued_end or (
+                lower == glued_end and lower_excluded and not glued_end_included
+            )
+            if glued_row is not None and gap:
+                findings.append(
+                    {
+                        "warning": "NUMERIC_GAP",
+                        "rows": [glued_row, index],
+                        "detail": f"{next(iter(fields))} can reach the fallback between "
+                        f"{glued_end:g} and {lower:g}",
+                    }
+                )
+            if upper > glued_end or (upper == glued_end and upper_included):
+                glued_end, glued_end_included, glued_row = upper, upper_included, index
+    elif fields:
+        findings.append(
+            {
+                "warning": "LIMITED_ANALYSIS",
+                "rows": [],
+                "detail": "Gap checks cover single-input numeric interval tables",
+            }
+        )
+    return findings
+
+
+def _numeric_interval(row: TableRow) -> tuple[float, bool, float, bool] | None:
+    lower, upper = float("-inf"), float("inf")
+    lower_included = upper_included = False
+    for condition in row.conditions:
+        op, value = condition.operator.value, condition.value
+        if not finite_number(value) or op not in {"=", ">", ">=", "<", "<="}:
+            return None
+        if op in {"=", ">", ">="} and (value > lower or (value == lower and op == ">")):
+            lower, lower_included = value, op != ">"
+        if op in {"=", "<", "<="} and (value < upper or (value == upper and op == "<")):
+            upper, upper_included = value, op != "<"
+    if lower > upper or (lower == upper and not (lower_included and upper_included)):
+        return None
+    return lower, lower_included, upper, upper_included
 
 
 def _rows_may_overlap(row_a: TableRow, row_b: TableRow) -> bool:

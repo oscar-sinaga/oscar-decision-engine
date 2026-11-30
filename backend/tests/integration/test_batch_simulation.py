@@ -141,3 +141,34 @@ async def test_batch_requires_permission_and_valid_version(db_client: AsyncClien
         headers=analyst,
     )
     assert missing.status_code == 404
+
+
+async def test_batch_uses_a_paired_population_for_impact(db_client: AsyncClient) -> None:
+    analyst = await login(db_client, "riskanalyst")
+    version_id = await _active_leaseback_version_id(db_client, analyst)
+    without_baseline = lease_back_motor_payload(
+        segment="NO_BASELINE", fraud={"blacklist_hit": True}
+    )
+    response = await db_client.post(
+        "/v1/simulations/batch",
+        headers=analyst,
+        json={
+            "strategy_version_id": version_id,
+            "application_payloads": [lease_back_motor_payload(), without_baseline],
+        },
+    )
+    assert response.status_code == 201, response.text
+    result = response.json()
+    assert result["target"]["approval_rate"] == 0.5
+    assert result["paired_target"]["approval_rate"] == result["active"]["approval_rate"] == 1
+    assert result["comparison"] == {
+        "paired_count": 1,
+        "unpaired_count": 1,
+        "excluded_reasons": {"NO_ACTIVE_STRATEGY": 1},
+        "approval_delta": 0.0,
+    }
+    assert result["decision_shifts"] == []
+    saved = await db_client.get(f"/v1/simulations/{result['simulation_id']}", headers=analyst)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["result"]["segment_impact"] == result["segment_impact"]
+    assert saved.json()["result"]["baselines"][0]["strategy_version_id"] == version_id

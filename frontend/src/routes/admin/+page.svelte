@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { appPath } from '$lib/app-path';
+	import { auth } from '$lib/auth.svelte';
 
 	import { Check, ExternalLink, ShieldCheck, UserCog } from '@lucide/svelte';
 	import { api, ApiError } from '$lib/api/client';
@@ -25,7 +26,13 @@
 	let users = $state<AdminUser[]>([]);
 	let roles = $state<RoleMatrixItem[]>([]);
 	let approvals = $state<ApprovalRequest[]>([]);
-	let error = $state<unknown>(null);
+	let adminError = $state<unknown>(null);
+	let approvalError = $state<unknown>(null);
+	let approvalsLoading = $state(true);
+	const canAdmin = $derived(auth.hasPermission('admin.manage'));
+	const canApprove = $derived(
+		canAdmin || auth.hasPermission('rule.approve') || auth.hasPermission('strategy.activate')
+	);
 	let actionError = $state<unknown>(null);
 	let editingUser = $state<AdminUser | null>(null);
 	let editingRoles = $state<string[]>([]);
@@ -39,25 +46,33 @@
 		)
 	);
 
-	async function load(): Promise<void> {
-		error = null;
+	async function loadAdmin(): Promise<void> {
+		adminError = null;
 		try {
 			[users, roles] = await Promise.all([
 				api<AdminUser[]>('/v1/admin/users'),
 				api<RoleMatrixItem[]>('/v1/admin/roles')
 			]);
 		} catch (err) {
-			error = err;
+			adminError = err;
 		}
+	}
+
+	async function loadApprovals(): Promise<void> {
+		approvalError = null;
+		approvalsLoading = true;
 		try {
-			approvals = await api<ApprovalRequest[]>('/v1/approvals');
-		} catch {
-			approvals = [];
+			approvals = await api<ApprovalRequest[]>('/v1/approvals', { query: { status: 'PENDING' } });
+		} catch (err) {
+			approvalError = err;
+		} finally {
+			approvalsLoading = false;
 		}
 	}
 
 	$effect(() => {
-		load();
+		if (canAdmin) void loadAdmin();
+		if (canApprove) void loadApprovals();
 	});
 
 	function startEdit(user: AdminUser): void {
@@ -84,11 +99,11 @@
 		try {
 			await api(`/v1/admin/users/${editingUser.username}/roles`, {
 				method: 'PUT',
-				body: { roles: editingRoles }
+				body: { roles: editingRoles, reason: confirmation.reason }
 			});
 			editingUser = null;
 			toast.success('User roles updated');
-			await load();
+			await loadAdmin();
 		} catch (err) {
 			actionError = err;
 			toast.error(err instanceof ApiError ? err.message : 'Could not update user roles');
@@ -153,7 +168,7 @@
 			const target = await resolveApprovalTarget(approval);
 			await api(`${target.endpoint}/${action}`, { body: { reason: confirmation.reason ?? '' } });
 			toast.success(isReject ? `${target.label} rejected` : `${target.label} activated`);
-			await load();
+			await loadApprovals();
 		} catch (err) {
 			actionError = err;
 			toast.error(
@@ -176,7 +191,7 @@
 	role="tablist"
 	aria-label="Admin sections"
 >
-	{#each [{ id: 'approvals', label: `Approvals (${pendingApprovals.length})` }, { id: 'users', label: 'Users' }, { id: 'roles', label: 'Roles' }] as tab (tab.id)}
+	{#each [{ id: 'approvals', label: `Approvals (${pendingApprovals.length})` }, { id: 'users', label: 'Users' }, { id: 'roles', label: 'Roles' }].filter( (tab) => (tab.id === 'approvals' ? canApprove : canAdmin) ) as tab (tab.id)}
 		<button
 			type="button"
 			role="tab"
@@ -191,7 +206,15 @@
 	{/each}
 </div>
 
-{#if error}<ErrorNote {error} />{:else}
+{#if auth.user && !canApprove && !canAdmin}
+	<p class="text-sm text-text-muted">Your role has no access to administration or approvals.</p>
+{:else if activeTab === 'approvals' && approvalsLoading}
+	<p class="text-sm text-text-muted" role="status">Loading approvals…</p>
+{:else if activeTab === 'approvals' && approvalError}
+	<ErrorNote error={approvalError} />
+{:else if activeTab !== 'approvals' && adminError}
+	<ErrorNote error={adminError} />
+{:else}
 	{#if actionError}<div class="mb-4"><ErrorNote error={actionError} /></div>{/if}
 
 	{#if activeTab === 'approvals'}
@@ -225,7 +248,7 @@
 					</div>
 					{#if approval.simulation_ref}<a
 							class="mt-3 inline-flex items-center gap-1 font-mono text-[11px] text-primary-700 hover:underline"
-							href={appPath(`/simulations`)}
+							href={appPath(`/simulations/${approval.simulation_ref}`)}
 							>Simulation {approval.simulation_ref}<ExternalLink size={12} /></a
 						>{/if}
 					<div class="mt-4 flex justify-end gap-2">

@@ -108,6 +108,9 @@ class DecisionTrace(Base):
     score_results: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     final_output: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     errors: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    replay_evidence: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
     latency_ms: Mapped[int] = mapped_column(Integer, default=0)
     request_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
     correlation_id: Mapped[str | None] = mapped_column(String(150), nullable=True, index=True)

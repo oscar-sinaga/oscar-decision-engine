@@ -26,7 +26,7 @@ export interface DecisionTableRowConfig {
 }
 
 export interface DecisionTableConfig {
-	hit_policy?: 'FIRST_MATCH' | 'PRIORITY';
+	hit_policy?: 'FIRST_MATCH' | 'PRIORITY' | 'UNIQUE';
 	rows: DecisionTableRowConfig[];
 	no_match_decision?: string;
 	no_match_reason_code?: string | null;
@@ -51,7 +51,7 @@ export interface GridRow {
 }
 
 export interface DecisionTableGridState {
-	hitPolicy: 'FIRST_MATCH' | 'PRIORITY';
+	hitPolicy: 'FIRST_MATCH' | 'PRIORITY' | 'UNIQUE';
 	columns: GridColumn[];
 	rows: GridRow[];
 	noMatchDecision: string;
@@ -133,7 +133,7 @@ export function gridToConfig(state: DecisionTableGridState): DecisionTableConfig
 	return {
 		hit_policy: state.hitPolicy,
 		rows: state.rows.map((row, index) => ({
-			priority: state.hitPolicy === 'PRIORITY' ? Number(row.priority || index + 1) : 0,
+			priority: state.hitPolicy === 'PRIORITY' ? Number(row.priority ?? index + 1) : 0,
 			conditions: state.columns.flatMap((column) => {
 				const cell = row.cells[column.path];
 				if (!cell?.active) return [];

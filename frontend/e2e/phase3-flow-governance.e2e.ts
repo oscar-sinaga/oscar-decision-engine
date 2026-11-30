@@ -163,7 +163,8 @@ test('grid, canvas, maker-checker governance, decision, and trace form one journ
 		analyst,
 		{
 			application_payload: payload,
-			strategy_version_id: version.id
+			strategy_version_id: version.id,
+			expected: { decision: 'APPROVE_WITH_CONDITION' }
 		}
 	);
 	await api(
@@ -204,9 +205,13 @@ test('grid, canvas, maker-checker governance, decision, and trace form one journ
 	await expect(page.getByTestId('readonly-note')).toBeVisible();
 
 	// Clicking a node opens its configuration with a deep link into the referenced editor.
-	await page.locator('.svelte-flow__node', { hasText: 'Final decision' }).click();
+	await page.getByRole('button', { name: 'Find steps' }).click();
+	await page.getByLabel('Search steps').fill('Final decision');
+	await page.getByRole('button', { name: /Final decision/ }).click();
 	await expect(page.getByTestId('node-open-table')).toBeVisible();
-	await page.locator('.svelte-flow__node', { hasText: 'Affordability' }).click();
+	await page.getByRole('button', { name: 'Find steps' }).click();
+	await page.getByLabel('Search steps').fill('Affordability');
+	await page.getByRole('button', { name: /Affordability/ }).click();
 	await expect(page.getByTestId('node-rule-links')).toBeVisible();
 
 	// Client-side navigation must survive the canvas page (regression: DataCloneError froze the router).
@@ -219,7 +224,9 @@ test('grid, canvas, maker-checker governance, decision, and trace form one journ
 	await page.getByRole('button', { name: 'Start new draft from this flow' }).click();
 	await expect(page.getByRole('button', { name: 'Save draft' })).toBeVisible();
 	await expect(page.getByText('Draft').first()).toBeVisible();
-	await page.locator('.svelte-flow__node', { hasText: 'Affordability' }).click();
+	await page.getByRole('button', { name: 'Find steps' }).click();
+	await page.getByLabel('Search steps').fill('Affordability');
+	await page.getByRole('button', { name: /Affordability/ }).click();
 	await expect(page.locator('label:has-text("Name") input')).toBeEnabled();
 
 	await page.goto(`/decisions/${decision.decision_id}`);

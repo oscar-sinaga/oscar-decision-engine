@@ -14,10 +14,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.engine.decision_table import find_overlapping_rows, parse_decision_table_config
+from app.engine.decision_table import (
+    HitPolicy,
+    analyze_table_coverage,
+    find_overlapping_rows,
+    parse_decision_table_config,
+)
 from app.engine.scorecard import parse_scorecard_config
 from app.modules.audit.service import record_audit_event
 from app.modules.auth.models import User
+from app.modules.features.models import Feature
 from app.modules.governance.locking import lock_policy
 from app.modules.governance.service import (
     ensure_independent_approver,
@@ -30,11 +36,12 @@ from app.modules.scorecards.models import (
     Scorecard,
     ScorecardVersion,
 )
-from app.shared.domain.enums import ApprovalStatus, ConfigStatus
+from app.shared.domain.enums import ApprovalStatus, ConfigStatus, FeatureDataType
 from app.shared.domain.errors import ConflictError, NotFoundError, ValidationFailedError
 from app.shared.domain.version_lifecycle import (
     activate_version,
     ensure_editable,
+    reject_version,
     submit_for_approval,
 )
 
@@ -66,14 +73,20 @@ def validate_config(kind: ConfigKind, config: dict[str, Any]) -> list[dict[str, 
     try:
         if kind is DECISION_TABLE_KIND:
             parsed = parse_decision_table_config(config)
-            return [
+            unique = parsed.hit_policy is HitPolicy.UNIQUE
+            findings: list[dict[str, Any]] = [
                 {
-                    "warning": "OVERLAPPING_ROWS",
+                    "warning": "UNIQUE_OVERLAP" if unique else "OVERLAPPING_ROWS",
                     "rows": list(pair),
-                    "detail": "Rows can match the same input; hit policy decides the winner",
+                    "detail": (
+                        "Rows may match together. UNIQUE sends that input to the error fallback"
+                        if unique
+                        else "Rows can match the same input; hit policy decides the winner"
+                    ),
                 }
                 for pair in find_overlapping_rows(parsed)
             ]
+            return findings + analyze_table_coverage(parsed)
         parse_scorecard_config(config)
         return []
     except ValidationError as exc:
@@ -84,6 +97,51 @@ def validate_config(kind: ConfigKind, config: dict[str, Any]) -> list[dict[str, 
                 for err in exc.errors()
             ],
         ) from exc
+
+
+async def validate_feature_references(
+    kind: ConfigKind, session: AsyncSession, config: dict[str, Any]
+) -> None:
+    references: list[tuple[str, str, FeatureDataType | None]] = []
+    if kind is DECISION_TABLE_KIND:
+        table = parse_decision_table_config(config)
+        for index, row in enumerate(table.rows):
+            prefix = f"rows.{index}"
+            references.extend(
+                (f"{prefix}.conditions.{condition_index}.field", condition.field, None)
+                for condition_index, condition in enumerate(row.conditions)
+            )
+            formula = row.output.approved_limit_pct_of
+            if formula is not None:
+                references.append(
+                    (
+                        f"{prefix}.output.approved_limit_pct_of.field",
+                        formula.field,
+                        FeatureDataType.NUMBER,
+                    )
+                )
+    else:
+        scorecard = parse_scorecard_config(config)
+        references = [
+            ("score_field", scorecard.score_field, FeatureDataType.NUMBER),
+            ("model_version_field", scorecard.model_version_field, FeatureDataType.STRING),
+        ]
+    if not references:
+        return
+    paths = {path for _, path, _ in references}
+    rows = await session.scalars(
+        select(Feature).where(Feature.active.is_(True), Feature.path.in_(paths))
+    )
+    feature_types = {row.path: row.data_type for row in rows}
+    details = [
+        {"field": field, "issue": f"Unknown or inactive feature: {path}"}
+        if path not in feature_types
+        else {"field": field, "issue": f"Expected a {expected} feature: {path}"}
+        for field, path, expected in references
+        if path not in feature_types or (expected is not None and feature_types[path] != expected)
+    ]
+    if details:
+        raise ValidationFailedError("Configuration has invalid feature references", details=details)
 
 
 async def get_identity(kind: ConfigKind, session: AsyncSession, entity_id: uuid.UUID) -> Any:
@@ -117,6 +175,7 @@ async def create_config(
 ) -> tuple[Any, list[dict[str, Any]]]:
     await lock_policy(session)
     warnings = validate_config(kind, config)
+    await validate_feature_references(kind, session, config)
     duplicate = await session.scalar(
         select(kind.identity_model).where(kind.identity_model.code == code)
     )
@@ -162,6 +221,7 @@ async def create_config_version(
 ) -> tuple[Any, list[dict[str, Any]]]:
     await lock_policy(session, entity)
     warnings = validate_config(kind, config)
+    await validate_feature_references(kind, session, config)
     open_versions = [
         v
         for v in entity.versions
@@ -210,6 +270,7 @@ async def update_config_version(
     await lock_policy(session, entity, version)
     ensure_editable(version)
     warnings = validate_config(kind, config)
+    await validate_feature_references(kind, session, config)
     before = {"config": version.config_json}
     version.config_json = config
     version.version_note = version_note or version.version_note
@@ -233,6 +294,7 @@ async def submit_config_version(
     kind: ConfigKind, session: AsyncSession, entity: Any, version: Any, actor: User
 ) -> Any:
     await lock_policy(session, entity, version)
+    await validate_feature_references(kind, session, version.config_json)
     before = version.status
     submit_for_approval(version)
     open_approval_request(
@@ -267,6 +329,7 @@ async def activate_config_version(
     reason: str | None,
 ) -> Any:
     await lock_policy(session, entity, version)
+    await validate_feature_references(kind, session, version.config_json)
     await ensure_independent_approver(
         session,
         version.created_by,
@@ -302,6 +365,51 @@ async def activate_config_version(
             "status": version.status,
             "retired_version": previous_active.version if previous_active else None,
         },
+    )
+    await session.commit()
+    return version
+
+
+async def reject_config_version(
+    kind: ConfigKind,
+    session: AsyncSession,
+    entity: Any,
+    version: Any,
+    actor: User,
+    reason: str,
+) -> Any:
+    await lock_policy(session, entity, version)
+    entity_type = f"{kind.entity_type}_VERSION"
+    await ensure_independent_approver(
+        session,
+        version.created_by,
+        actor,
+        entity_type=entity_type,
+        entity_id=entity.code,
+        entity_version=str(version.version),
+    )
+    before = version.status
+    reject_version(version)
+    await resolve_approval_request(
+        session,
+        entity_type=entity_type,
+        entity_id=entity.code,
+        entity_version=str(version.version),
+        status=ApprovalStatus.REJECTED,
+        decided_by=actor,
+        decision_reason=reason,
+    )
+    record_audit_event(
+        session,
+        event_type=f"{entity_type}_REJECTED",
+        entity_type=entity_type,
+        entity_id=entity.code,
+        entity_version=str(version.version),
+        action=f"REJECT_{entity_type}",
+        actor=actor,
+        reason=reason,
+        before_value={"status": before},
+        after_value={"status": version.status},
     )
     await session.commit()
     return version

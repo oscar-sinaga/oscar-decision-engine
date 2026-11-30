@@ -25,11 +25,18 @@
 	let {
 		meta,
 		condition = $bindable<BuilderCondition>(emptyGroup()),
-		depth = 0
-	}: { meta: Meta | null; condition?: BuilderCondition; depth?: number } = $props();
+		depth = 0,
+		onchange
+	}: {
+		meta: Meta | null;
+		condition?: BuilderCondition;
+		depth?: number;
+		onchange?: (condition: BuilderCondition) => void;
+	} = $props();
 
 	function touch() {
-		condition = structuredClone(condition);
+		condition = structuredClone($state.snapshot(condition));
+		onchange?.(condition);
 	}
 
 	function featureFor(leaf: BuilderLeaf) {

@@ -4,7 +4,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -13,7 +13,9 @@ from app.modules.auth.dependencies import require_permission
 from app.modules.auth.models import User
 from app.modules.auth.permissions import Permissions
 from app.modules.strategies import service
+from app.modules.strategies.dependencies import PolicyDependencies, describe_dependencies
 from app.modules.strategies.models import Strategy, StrategyVersion
+from app.modules.strategies.plan_builder import build_plan
 from app.modules.strategies.schemas import (
     StrategyCreateRequest,
     StrategyDetailResponse,
@@ -36,6 +38,7 @@ class LifecycleRequest(BaseModel):
 class SubmitApprovalRequest(BaseModel):
     # Simulation evidence of this exact strategy version (full maker-checker).
     simulation_id: str | None = None
+    expected_revision: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 def _version_response(version: StrategyVersion) -> StrategyVersionResponse:
@@ -44,6 +47,9 @@ def _version_response(version: StrategyVersion) -> StrategyVersionResponse:
         version=version.version,
         status=version.status,
         version_note=version.version_note,
+        revision=service.draft_revision(version),
+        policy_fingerprint=(version.policy_snapshot or {}).get("fingerprint"),
+        policy_source=(version.policy_snapshot or {}).get("source"),
         graph=service.graph_response(version),
         steps=service.derive_linear_steps(version),
         created_at=version.created_at,
@@ -115,6 +121,24 @@ async def get_strategy(
     return _strategy_detail(strategy)
 
 
+@router.get(
+    "/{strategy_id}/versions/{version_id}/dependencies",
+    response_model=PolicyDependencies,
+)
+async def get_policy_dependencies(
+    strategy_id: uuid.UUID,
+    version_id: uuid.UUID,
+    session: Session,
+    user: User = require_permission(Permissions.STRATEGY_VIEW),
+) -> PolicyDependencies:
+    strategy = await service.get_strategy(session, strategy_id)
+    version = service.get_version(strategy, version_id)
+    plan = await build_plan(session, version)
+    return describe_dependencies(
+        plan, source=(version.policy_snapshot or {}).get("source", "draft")
+    )
+
+
 @router.post("/{strategy_id}/versions", response_model=StrategyVersionResponse, status_code=201)
 async def create_strategy_version(
     strategy_id: uuid.UUID,
@@ -157,7 +181,14 @@ async def submit_strategy_version(
     version = service.get_version(strategy, version_id)
     simulation_id = body.simulation_id if body else None
     return _version_response(
-        await service.submit_strategy_version(session, strategy, version, user, simulation_id)
+        await service.submit_strategy_version(
+            session,
+            strategy,
+            version,
+            user,
+            simulation_id,
+            body.expected_revision if body else None,
+        )
     )
 
 

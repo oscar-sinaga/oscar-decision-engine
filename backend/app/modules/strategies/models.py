@@ -58,6 +58,9 @@ class StrategyVersion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     strategy: Mapped[Strategy] = relationship(back_populates="versions")
+    policy_snapshot: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
     nodes: Mapped[list["StrategyNode"]] = relationship(
         back_populates="strategy_version",
         order_by="StrategyNode.node_key",

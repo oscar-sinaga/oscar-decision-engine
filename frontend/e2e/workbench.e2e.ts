@@ -24,9 +24,15 @@ test('login and view dashboard KPIs', async ({ page }) => {
 test('run a simulation and inspect the outcome', async ({ page }) => {
 	await login(page, USERS.analyst);
 	await page.goto('/simulations');
+	await page
+		.getByRole('combobox', { name: 'Expected decision', exact: true })
+		.selectOption('APPROVE_WITH_CONDITION');
 	await page.getByTestId('run-simulation').click();
 	await expect(page.getByTestId('sim-result')).toBeVisible({ timeout: 15_000 });
 	await expect(page.getByTestId('sim-result')).toContainText('LEASEBACK_MOTOR');
+	await expect(page.getByTestId('sim-result')).toContainText('Eligible for approval');
+	await page.getByRole('link', { name: /Open saved evidence/ }).click();
+	await expect(page).toHaveURL(/\/simulations\/SIM-/);
 });
 
 test('browse decision history to the trace view', async ({ page }) => {

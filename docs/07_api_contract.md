@@ -163,6 +163,20 @@ Response skeleton:
 }
 ```
 
+### `POST /v1/decisions/{decision_id}/replay`
+
+Uses the recorded time reference and the frozen strategy package. Callers need
+`decision.trace.view`. The response includes `policy_fingerprint`,
+`engine_version`, `as_of`, `original`, `replayed`, and `matches`. It creates
+an audit event and leaves the recorded decision and trace intact.
+
+Inspect trace `metadata.replay_available` before replaying. When
+`metadata.replay_requires_original_payload` is true, send the original
+`DecisionRequest` to supply governed inputs masked in the trace. Replay uses
+an input digest bound to the installation signing key. A missing matching
+input or key produces a validation error. Historical rows without evidence
+for the current engine produce a conflict response.
+
 ## 4. Simulation API
 
 ### `POST /v1/simulations/single`
@@ -199,6 +213,27 @@ Response:
   ]
 }
 ```
+
+Simulations accept an optional time reference `as_of` with a UTC offset. The
+same time reference applies to the target and active executions. A single run
+accepts `expected` with a decision and optional score, grade, financing terms
+or ordered reason codes. Its response includes both sanitized traces when
+available, comparison status, and whether the result qualifies for approval.
+The comparison also covers score and validation failures.
+
+`POST /v1/simulations/batch` accepts `expectations` with a zero-based
+`record_index`, an `expected` outcome and a case type `NORMAL`, `BOUNDARY` or
+`NEGATIVE`. Use `paired_target` and `active` to compare the same applications.
+`target` covers the whole population. `comparison` includes counts, exclusion
+reasons, and approval-rate difference as a fraction. Results also include
+baseline versions, segment counts, changed cases, and tested branches.
+`GET /v1/simulations/{id}` opens the saved result and evidence.
+
+Approval evidence requires an explicit matching expectation for each case,
+the target product and segment, and at least one successful asserted case.
+Expected errors in negative cases can accompany successful cases. Attach the
+evidence to the exact tested strategy version. Rerun older evidence to supply
+expectations before attaching it to a pending release.
 
 ## 5. Rule Management API
 
@@ -263,6 +298,19 @@ Activate after approval.
 }
 ```
 
+### `GET /v1/strategies/{strategy_id}/versions/{version_id}/dependencies`
+
+Returns `policy_fingerprint`, `policy_source`, and the resolved dependencies
+indexed by node key. Each node provides referenced component code and version,
+feature input and output paths, and the ordered rule versions. Published
+versions read these from the frozen policy. Drafts resolve current components
+and receive a draft fingerprint. The strategy version response also exposes a
+published fingerprint and source when available.
+
+Calculation nodes accept `calculations` and optional `required_results`.
+Each required result must appear in the calculation list. If a required
+result is unavailable, the node follows its configured `on_error` behavior.
+
 ## 7. Manual Review API
 
 ### `GET /v1/manual-review/cases`
@@ -302,6 +350,9 @@ Response:
 ```json
 {
   "total_applications": 1200,
+  "total_decisions": 1190,
+  "validation_failure_count": 10,
+  "validation_failure_rate": 0.0083,
   "approval_rate": 0.42,
   "reject_rate": 0.31,
   "manual_review_rate": 0.27,
@@ -310,9 +361,19 @@ Response:
     {"code": "LTV_ABOVE_THRESHOLD", "count": 86}
   ],
   "api_latency_p95_ms": 220,
+  "api_latency_sample_count": 1800,
+  "api_latency_window_seconds": 3600,
+  "engine_latency_p95_ms": 12,
+  "manual_review_queue_size": 41,
   "error_rate": 0.003
 }
 ```
+
+Application counts represent persisted submissions, including those rejected
+by policy input validation. Decision rates use recorded decisions. Validation
+failure rate uses the application count. The open review queue and executor
+latency use the selected filters. HTTP latency covers recent POST requests to
+the decision endpoint across all products on the current worker.
 
 ## 10. Logging and Audit Contract
 

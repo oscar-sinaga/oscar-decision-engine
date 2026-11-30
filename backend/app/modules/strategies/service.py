@@ -5,14 +5,17 @@ accept the legacy ordered ``steps`` request shape.  Production decisions and
 simulations still share ``plan_builder.build_plan``.
 """
 
+import json
 import uuid
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.engine.executor import ENGINE_VERSION
 from app.engine.features import DERIVED_FEATURES
 from app.modules.audit.service import record_audit_event
 from app.modules.auth.models import User
@@ -39,7 +42,7 @@ from app.modules.strategies.models import (
     StrategyNode,
     StrategyVersion,
 )
-from app.modules.strategies.plan_builder import build_plan, plan_fingerprint
+from app.modules.strategies.plan_builder import build_plan, freeze_strategy_policy, plan_fingerprint
 from app.modules.strategies.schemas import (
     EdgeRequest,
     EdgeResponse,
@@ -198,6 +201,13 @@ async def validate_graph(session: AsyncSession, graph: GraphRequest) -> None:
                         {"field": f"{prefix}.required_fields", "issue": f"unknown feature: {field}"}
                     )
         elif node.node_type is NodeType.CALCULATION:
+            if "derived_features" in node.config:
+                details.append(
+                    {
+                        "field": f"{prefix}.calculations",
+                        "issue": "Resolve the old derived_features selection before saving",
+                    }
+                )
             for code in node.config.get("calculations", []):
                 if code not in DERIVED_FEATURES:
                     details.append(
@@ -458,6 +468,18 @@ def _graph_snapshot(version: StrategyVersion) -> dict[str, Any]:
     return graph_response(version).model_dump(mode="json", by_alias=True)
 
 
+def draft_revision(version: StrategyVersion) -> str:
+    """Identify the saved graph, including layout, and version note."""
+    data = {"graph": _graph_snapshot(version), "note": version.version_note}
+    body = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return sha256(body.encode()).hexdigest()
+
+
+def require_draft_revision(version: StrategyVersion, expected: str | None) -> None:
+    if expected is not None and expected != draft_revision(version):
+        raise ConflictError("This draft changed in another session. Reload the saved version.")
+
+
 def _apply_graph(session: AsyncSession, version: StrategyVersion, graph: GraphRequest) -> None:
     for node in graph.nodes:
         assert node.node_key is not None
@@ -539,6 +561,7 @@ async def update_strategy_version(
 ) -> StrategyVersion:
     await lock_policy(session, strategy, version)
     ensure_editable(version)
+    require_draft_revision(version, request.expected_revision)
     graph = request_graph(request)
     await validate_graph(session, graph)
     before = {"graph": _graph_snapshot(version)}
@@ -548,7 +571,8 @@ async def update_strategy_version(
         await session.delete(node)
     await session.flush()
     _apply_graph(session, version, graph)
-    version.version_note = request.version_note or version.version_note
+    if "version_note" in request.model_fields_set:
+        version.version_note = request.version_note
     await session.flush()
     await session.refresh(version, ["nodes", "edges"])
     record_audit_event(
@@ -593,6 +617,18 @@ async def _validate_simulation_ref(
             "Simulation evidence is stale; rerun the current resolved strategy before approval",
             details=[{"field": "simulation_id", "issue": "configuration fingerprint mismatch"}],
         )
+    if trace.get("engine_version") != ENGINE_VERSION:
+        raise ValidationFailedError(
+            "Simulation evidence uses a different engine version; rerun it before approval",
+            details=[{"field": "simulation_id", "issue": "engine version mismatch"}],
+        )
+    qualification = evidence.result_json.get("evidence", {}) if evidence else {}
+    if not qualification.get("eligible", False):
+        issues = qualification.get("issues") or ["RERUN_WITH_EXPECTATIONS"]
+        raise ValidationFailedError(
+            "Attached simulation is not eligible as release evidence",
+            details=[{"field": "simulation_id", "issue": issue} for issue in issues],
+        )
     return simulation.simulation_id
 
 
@@ -602,8 +638,10 @@ async def submit_strategy_version(
     version: StrategyVersion,
     actor: User,
     simulation_id: str | None = None,
+    expected_revision: str | None = None,
 ) -> StrategyVersion:
     await lock_policy(session, strategy, version)
+    require_draft_revision(version, expected_revision)
     await validate_graph(session, graph_request_from_version(version))
     before = version.status
     simulation_ref = (
@@ -723,6 +761,7 @@ async def activate_strategy_version(
                 "(submit for approval with simulation_id)"
             )
         await _validate_simulation_ref(session, version, request.simulation_ref)
+    fingerprint = await freeze_strategy_policy(session, version, source="activation")
     before = version.status
     retired = await _retire_competing_active_versions(session, strategy, version)
     version.status = ConfigStatus.ACTIVE
@@ -749,7 +788,11 @@ async def activate_strategy_version(
         reason=reason,
         before_value={"status": before},
         after_value={"status": ConfigStatus.ACTIVE, "retired_versions": retired},
-        metadata={"product_type": strategy.product_type, "segment": strategy.segment},
+        metadata={
+            "product_type": strategy.product_type,
+            "segment": strategy.segment,
+            "policy_fingerprint": fingerprint,
+        },
     )
     await session.commit()
     logger.info(
@@ -780,7 +823,11 @@ async def rollback_to_version(
         raise ConflictError(
             f"Only RETIRED versions can be rolled back to (current: {version.status})"
         )
-    await _verify_references_activatable(session, version)
+    if version.policy_snapshot is None:
+        raise ConflictError(
+            "This version predates policy snapshots. Create and approve a new draft from its graph."
+        )
+    fingerprint = plan_fingerprint(await build_plan(session, version))
     retired = await _retire_competing_active_versions(session, strategy, version)
     version.status = ConfigStatus.ACTIVE
     version.activated_at = datetime.now(UTC)
@@ -797,7 +844,7 @@ async def rollback_to_version(
         actor=actor,
         reason=reason,
         before_value={"status": ConfigStatus.RETIRED, "previously_active": retired},
-        after_value={"status": ConfigStatus.ACTIVE},
+        after_value={"status": ConfigStatus.ACTIVE, "policy_fingerprint": fingerprint},
     )
     await session.commit()
     logger.info(

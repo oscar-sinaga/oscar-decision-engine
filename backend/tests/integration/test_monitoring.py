@@ -64,3 +64,26 @@ async def test_monitoring_requires_permission(db_client: AsyncClient) -> None:
     underwriter = await login(db_client, "underwriter")
     also_denied = await db_client.get("/v1/monitoring/decision-summary", headers=underwriter)
     assert also_denied.status_code == 403
+
+
+async def test_monitoring_counts_invalid_applications_separately(db_client: AsyncClient) -> None:
+    channel = "MONITORING_VALIDATION_TEST"
+    valid = lease_back_motor_payload(channel=channel)
+    invalid = lease_back_motor_payload(channel=channel)
+    invalid["loan"] = {}
+    assert (await submit(db_client, valid)).status_code == 201
+    assert (await submit(db_client, invalid)).status_code == 422
+    manager = await login(db_client, "riskmanager")
+    summary = await db_client.get(
+        "/v1/monitoring/decision-summary", params={"channel": channel}, headers=manager
+    )
+    assert summary.status_code == 200, summary.text
+    body = summary.json()
+    assert body["total_applications"] == 2
+    assert body["total_decisions"] == 1
+    assert body["validation_failure_count"] == 1
+    assert body["validation_failure_rate"] == 0.5
+    assert body["approval_rate"] == 1.0
+    assert body["engine_latency_p95_ms"] is not None
+    assert body["api_latency_sample_count"] >= 2
+    assert body["manual_review_queue_size"] == 0

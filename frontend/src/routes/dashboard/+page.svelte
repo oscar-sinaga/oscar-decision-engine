@@ -151,8 +151,24 @@
 		<Button size="sm" onclick={load}><Search size={15} /> Apply</Button>
 	</FilterBar>
 
-	<div class="mb-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="kpi-cards">
-		<KpiCard label="Decisions" value={summary?.total_applications ?? 0} loading={loadingSummary} />
+	<div class="mb-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6" data-testid="kpi-cards">
+		<KpiCard
+			label="Applications received"
+			value={summary?.total_applications ?? '—'}
+			loading={loadingSummary}
+		/>
+		<KpiCard
+			label="Decisions recorded"
+			value={summary?.total_decisions ?? '—'}
+			loading={loadingSummary}
+		/>
+		<KpiCard
+			label="Validation failures"
+			value={summary
+				? `${summary.validation_failure_count} (${formatPercent(summary.validation_failure_rate)})`
+				: '—'}
+			loading={loadingSummary}
+		/>
 		<KpiCard
 			label="Approval rate"
 			value={summary ? formatPercent(summary.approval_rate) : '—'}
@@ -165,7 +181,7 @@
 			deltaDirectionGood="down"
 		/>
 		<KpiCard
-			label="Error rate"
+			label="Decision error rate"
 			value={summary ? formatPercent(summary.error_rate) : '—'}
 			loading={loadingSummary}
 			deltaDirectionGood="down"
@@ -269,8 +285,8 @@
 
 		<Card.Root>
 			<Card.Header
-				><Card.Title>Review SLA snapshot</Card.Title><Card.Description
-					>Current queue and runtime health.</Card.Description
+				><Card.Title>Review and runtime</Card.Title><Card.Description
+					>Open cases and executor timing for the selected filters.</Card.Description
 				></Card.Header
 			>
 			<Card.Content class="space-y-4">
@@ -280,18 +296,34 @@
 							Open review queue
 						</p>
 						<p class="mt-1 text-3xl font-semibold tabular-nums">
-							{summary?.manual_review_queue_size ?? 0}
+							{summary?.manual_review_queue_size ?? '—'}
 						</p>
 					</div>
 					<div class="border-t border-border pt-3">
 						<p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">
-							API latency P95
+							Executor latency P95
+						</p>
+						<p class="mt-1 text-lg font-semibold tabular-nums">
+							{summary?.engine_latency_p95_ms == null
+								? '—'
+								: `${Math.round(summary.engine_latency_p95_ms)} ms`}
+						</p>
+					</div>
+					<div class="border-t border-border pt-3">
+						<p class="text-[11px] font-medium uppercase tracking-wide text-text-muted">
+							Decision API latency P95
 						</p>
 						<p class="mt-1 text-lg font-semibold tabular-nums">
 							{summary?.api_latency_p95_ms == null
 								? '—'
 								: `${Math.round(summary.api_latency_p95_ms)} ms`}
 						</p>
+						{#if summary}
+							<p class="text-xs text-text-muted">
+								{summary.api_latency_sample_count} recent requests on this worker within
+								{summary.api_latency_window_seconds / 60} min across all products and channels.
+							</p>
+						{/if}
 					</div>
 				{/if}
 			</Card.Content>

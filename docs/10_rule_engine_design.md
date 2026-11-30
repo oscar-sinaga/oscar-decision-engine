@@ -213,4 +213,28 @@ The same plan builder and executor are used by production decisions and simulati
 
 ### Decision-table engine
 
-The table runtime remains server-side and independent from the grid UI. FIRST_MATCH evaluates rows in order; PRIORITY uses explicit row priority. Wildcards and typed operators are normalized to the same catalog-aware comparison semantics as rules. Overlap analysis is advisory and returned with persisted versions; it never silently changes execution order.
+The table runtime remains server-side and independent from the grid UI.
+`FIRST_MATCH` selects the earliest matching row. `PRIORITY` selects the
+matching row with the lowest priority number and uses row order for ties.
+`UNIQUE` accepts at most one match and follows the node error policy when
+multiple rows match. The trace reports matching row indices in that case.
+The editor presents overlap, shadowing, and bounded gaps in numeric interval
+tables as advisory diagnostics. Formula inputs must reference active numeric
+features. If the formula is selected and its base is unavailable or
+nonpositive, execution follows the node error policy.
+
+### Published policy packages
+
+Activation saves the resolved executable graph, ordered rule definitions,
+table and scorecard versions, and governed payload feature types. The
+package fingerprint identifies this exact configuration. Later component
+activations take effect in subsequently released strategy packages.
+Rollback reactivates the selected package. The migration freezes strategies
+that are active at cutover. Older retired strategies can be copied into a
+new draft for review.
+
+The runtime receives a time reference for calculations such as vehicle age.
+Strategy simulations can supply an explicit time reference. A production
+decision records its execution reference for replay. Required calculations
+follow the configured node error path when a result is unavailable. The
+stock Motor Leaseback policy routes invalid DTI results to manual review.

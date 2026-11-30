@@ -330,7 +330,7 @@ class _Parser:
         depth = _ast_depth(root)
         if depth > MAX_AST_DEPTH:
             raise ExpressionParseError(f"expression exceeds AST depth {MAX_AST_DEPTH}")
-        references = tuple(sorted(_collect_identifiers(root)))
+        references = tuple(sorted(collect_expression_fields(root)))
         return ParsedExpression(
             root=root,
             referenced_features=references,
@@ -848,23 +848,23 @@ def _ast_depth(node: ExprNode) -> int:
     return 1 + max(_ast_depth(item) for item in values)
 
 
-def _collect_identifiers(node: ExprNode) -> set[str]:
+def collect_expression_fields(node: ExprNode) -> set[str]:
     if isinstance(node, IdentifierNode):
         return {node.path}
     if isinstance(node, LiteralNode):
         return set()
     if isinstance(node, (UnaryNode, IsNullNode)):
-        return _collect_identifiers(node.operand)
+        return collect_expression_fields(node.operand)
     if isinstance(node, InNode):
-        return _collect_identifiers(node.operand)
+        return collect_expression_fields(node.operand)
     if isinstance(node, BinaryNode):
-        return _collect_identifiers(node.left) | _collect_identifiers(node.right)
+        return collect_expression_fields(node.left) | collect_expression_fields(node.right)
     if isinstance(node, FunctionNode):
-        return set().union(*(_collect_identifiers(item) for item in node.arguments))
+        return set().union(*(collect_expression_fields(item) for item in node.arguments))
     values = [item for branch in node.branches for item in (branch.when, branch.then)]
     if node.default is not None:
         values.append(node.default)
-    return set().union(*(_collect_identifiers(item) for item in values))
+    return set().union(*(collect_expression_fields(item) for item in values))
 
 
 def ast_to_json(node: ExprNode) -> dict[str, object]:

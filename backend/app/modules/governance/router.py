@@ -96,6 +96,7 @@ class RoleAssignmentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     roles: list[str] = Field(min_length=0)
+    reason: str | None = Field(default=None, max_length=1000)
 
 
 class RoleMatrixItem(BaseModel):
@@ -168,6 +169,7 @@ async def assign_roles(
         entity_id=target.username,
         action="ASSIGN_ROLES",
         actor=user,
+        reason=body.reason,
         before_value={"roles": before},
         after_value={"roles": sorted(body.roles)},
     )

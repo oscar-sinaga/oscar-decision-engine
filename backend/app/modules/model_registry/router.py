@@ -43,6 +43,7 @@ class ModelUpdateRequest(PatchRequest):
     description: str | None = None
     active: bool | None = None
     metadata: dict[str, Any] | None = None
+    reason: str | None = Field(default=None, max_length=1000)
 
 
 class ModelResponse(BaseModel):
@@ -140,7 +141,7 @@ async def update_model(
     )
     if model is None:
         raise NotFoundError(f"Model '{model_id}' not found")
-    changes = body.model_dump(exclude_unset=True)
+    changes = body.model_dump(exclude_unset=True, exclude={"reason"})
     if not changes:
         return _response(model)
     before = {key: getattr(model, "metadata_json" if key == "metadata" else key) for key in changes}
@@ -153,6 +154,7 @@ async def update_model(
         entity_id=f"{model.code}:{model.version_label}",
         action="UPDATE_MODEL",
         actor=user,
+        reason=body.reason,
         before_value=before,
         after_value=changes,
     )

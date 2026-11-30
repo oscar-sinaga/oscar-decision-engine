@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { appPath } from '$lib/app-path';
+	import { page } from '$app/state';
 
 	import { api, ApiError } from '$lib/api/client';
 	import type { SimulationResponse, Strategy, StrategyVersion } from '$lib/api/types';
 	import ErrorNote from '$lib/components/ErrorNote.svelte';
 	import JsonBlock from '$lib/components/JsonBlock.svelte';
+	import { explainEvidenceIssue, SIMULATION_DECISIONS } from '$lib/simulation';
 	import PageHeader from '$lib/ui/PageHeader.svelte';
 	import StatusBadge from '$lib/ui/StatusBadge.svelte';
 	import EmptyState from '$lib/ui/EmptyState.svelte';
@@ -46,6 +48,9 @@
 	let payloadText = $state(JSON.stringify(SAMPLE_PAYLOAD, null, 2));
 	let strategyVersionId = $state('');
 	let compare = $state(true);
+	let expectedDecision = $state('');
+	let expectedReasons = $state('');
+	let policyDate = $state('');
 	let result = $state<SimulationResponse | null>(null);
 	let error = $state<unknown>(null);
 	let running = $state(false);
@@ -64,6 +69,10 @@
 					}
 				}
 				versions = all;
+				const requested = page.url.searchParams.get('version');
+				if (requested && all.some((version) => version.id === requested)) {
+					strategyVersionId = requested;
+				}
 			})
 			.catch(() => {});
 	});
@@ -73,12 +82,23 @@
 		result = null;
 		running = true;
 		try {
+			const reasonCodes = expectedReasons
+				.split(',')
+				.map((code) => code.trim())
+				.filter(Boolean);
 			result = await api<SimulationResponse>('/v1/simulations/single', {
 				body: {
 					simulation_name: simulationName,
 					application_payload: JSON.parse(payloadText),
 					strategy_version_id: strategyVersionId || null,
-					compare_with_active: compare
+					compare_with_active: compare,
+					as_of: policyDate ? `${policyDate}T00:00:00Z` : undefined,
+					expected: expectedDecision
+						? {
+								decision: expectedDecision,
+								reason_codes: reasonCodes.length ? reasonCodes : undefined
+							}
+						: undefined
 				}
 			});
 			toast.success('Simulation completed');
@@ -122,6 +142,7 @@
 			<textarea
 				class="h-[30rem] w-full rounded-control border border-border bg-surface-sunken p-3 font-mono text-xs text-text focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20"
 				bind:value={payloadText}
+				aria-label="Synthetic application payload"
 				data-testid="sim-payload"></textarea>
 			<p class="mt-2 text-[11px] text-text-muted">
 				Payload is validated by the same engine schema used by production decisions.
@@ -144,7 +165,37 @@
 								>{version.label}</option
 							>{/each}</select
 					></label
-				><label class="flex items-center gap-2 text-xs font-medium text-text-muted"
+				>
+				<label class="block text-xs font-medium text-text-muted">
+					Expected decision
+					<select
+						class="mt-1 h-9 w-full rounded-control border border-border bg-surface px-3 text-sm"
+						bind:value={expectedDecision}
+					>
+						<option value="">Explore without an expectation</option>
+						{#each SIMULATION_DECISIONS as decision (decision)}
+							<option value={decision}>{decision.replaceAll('_', ' ')}</option>
+						{/each}
+					</select>
+				</label>
+				{#if expectedDecision}
+					<label class="block text-xs font-medium text-text-muted">
+						Expected reason codes (optional, comma separated in order)
+						<input
+							class="mt-1 h-9 w-full rounded-control border border-border bg-surface px-3 text-sm"
+							bind:value={expectedReasons}
+						/>
+					</label>
+				{/if}
+				<label class="block text-xs font-medium text-text-muted">
+					Policy reference date (UTC, optional)
+					<input
+						type="date"
+						class="mt-1 h-9 w-full rounded-control border border-border bg-surface px-3 text-sm"
+						bind:value={policyDate}
+					/>
+				</label>
+				<label class="flex items-center gap-2 text-xs font-medium text-text-muted"
 					><input type="checkbox" bind:checked={compare} />Compare with active strategy</label
 				><button
 					class="rounded-control bg-primary-600 px-4 py-2 text-sm font-semibold text-white hover:bg-primary-700 disabled:opacity-50"
@@ -164,10 +215,22 @@
 			>
 				<div class="flex flex-wrap items-start justify-between gap-3">
 					<div>
-						<p class="font-mono text-[11px] text-text-muted">{result.simulation_id}</p>
+						<a
+							class="font-mono text-xs text-primary-700 hover:underline"
+							href={appPath(`/simulations/${result.simulation_id}`)}
+							>Open saved evidence · {result.simulation_id}</a
+						>
 						<h2 class="mt-1 text-sm font-semibold text-text">Simulation outcome</h2>
 					</div>
 					<StatusBadge value={result.mode} />
+				</div>
+				<div class="mt-3 rounded-control border border-border p-3 text-xs">
+					<p class="font-semibold">
+						{result.evidence.eligible ? 'Eligible for approval' : 'Exploratory result'}
+					</p>
+					{#each result.evidence.issues as issue (issue)}
+						<p class="mt-1 text-text-muted">{explainEvidenceIssue(issue)}</p>
+					{/each}
 				</div>
 				<div class="mt-5 grid gap-3 md:grid-cols-2">
 					<article class="rounded-card border border-primary-500/20 bg-primary-50/50 p-4">
@@ -226,7 +289,16 @@
 						class="mt-4 rounded-control bg-success-bg p-3 text-xs text-success"
 					>
 						No differences between active and target version.
-					</p>{/if}
+					</p>
+				{:else if result.comparison_status === 'SAME_VERSION'}
+					<p class="mt-4 text-xs text-text-muted">
+						The target is already the active strategy for this case.
+					</p>
+				{:else if result.comparison_status === 'NO_ACTIVE'}
+					<p class="mt-4 text-xs text-text-muted">
+						This product and segment have no active strategy to compare.
+					</p>
+				{/if}
 			</section>
 			<section class="rounded-card border border-border bg-surface p-4 shadow-card">
 				<h2 class="mb-3 text-sm font-semibold text-text">Full outcome</h2>

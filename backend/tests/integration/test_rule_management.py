@@ -178,8 +178,8 @@ async def test_rule_test_endpoint_dry_runs(db_client: AsyncClient) -> None:
     assert body["evaluated_conditions"][0]["actual"] == 0.5
 
 
-async def test_activated_rule_version_changes_runtime_behavior(db_client: AsyncClient) -> None:
-    """A new DTI threshold takes effect for new decisions and traces pin v2."""
+async def test_activated_rule_version_preserves_existing_policy(db_client: AsyncClient) -> None:
+    """Released strategies keep their threshold while new drafts resolve the new rule."""
     analyst = await login(db_client, "riskanalyst")
     manager = await login(db_client, "riskmanager")
 
@@ -212,14 +212,13 @@ async def test_activated_rule_version_changes_runtime_behavior(db_client: AsyncC
     assert activated.status_code == 200
 
     try:
-        # Same applicant now passes both DTI rules (0.469 < 0.48 ceiling; the
-        # near-threshold band tops out at 0.45) → approval path under grade B.
+        # The published strategy keeps the rule it approved even after the rule is retired.
         after = (
             await submit(
                 db_client, lease_back_motor_payload(applicant={"monthly_income": 6_660_000})
             )
         ).json()
-        assert after["decision"] == "APPROVE_WITH_CONDITION"
+        assert after["decision"] == "REJECT"
 
         # The trace pins the exact rule version used.
         trace = (
@@ -231,8 +230,39 @@ async def test_activated_rule_version_changes_runtime_behavior(db_client: AsyncC
             if s["type"] == "RULE_SET"
             for r in s["rule_results"]
         }
-        assert rule_versions["DTI_MAX_STANDARD"] == 2
-        assert rule_versions["DTI_NEAR_THRESHOLD"] == 1
+        assert rule_versions["DTI_MAX_STANDARD"] == 1
+
+        strategy_id = trace["strategy"]["strategy_id"]
+        strategy = (await db_client.get(f"/v1/strategies/{strategy_id}", headers=analyst)).json()
+        current = next(v for v in strategy["versions"] if v["status"] == "ACTIVE")
+        staged = await db_client.post(
+            "/v1/strategies",
+            json={
+                "strategy_code": f"DTI_STAGED_{uuid.uuid4().hex[:6].upper()}",
+                "name": "Compare newly resolved DTI rule",
+                "product_type": payload["product_type"],
+                "segment": "DTI_STAGED",
+            },
+            headers=analyst,
+        )
+        assert staged.status_code == 201
+        version = await db_client.post(
+            f"/v1/strategies/{staged.json()['id']}/versions",
+            json={"graph": current["graph"]},
+            headers=analyst,
+        )
+        assert version.status_code == 201
+        sim = await db_client.post(
+            "/v1/simulations/single",
+            json={
+                "strategy_version_id": version.json()["id"],
+                "application_payload": {**payload, "segment": "DTI_STAGED"},
+                "expected": {"decision": "APPROVE_WITH_CONDITION"},
+            },
+            headers=analyst,
+        )
+        assert sim.status_code == 201
+        assert sim.json()["evidence"]["eligible"]
     finally:
         # Restore v1 so other tests keep the seeded policy: create v3 = v1 config.
         v3 = await db_client.post(
