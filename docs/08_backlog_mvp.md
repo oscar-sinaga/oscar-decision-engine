@@ -128,3 +128,8 @@ Definition of Done:
 | Implementation status | As project owner, I need autonomous progress visibility | Status doc updated before every phase commit | P0 | Low | Git repo |
 | ADR decision log | As architect, I need rationale retained | Material deviations documented with context/options/consequences | P1 | Low | Docs |
 | Local phase commits | As reviewer, I need safe rollback checkpoints | Coherent local commit after relevant quality gates; no push/deploy | P0 | Low | Git repo |
+
+
+## Batch workbench · 2026-12-13
+
+Delivered batch file import, encrypted scenario sets, what-if runs, decision movement, rule coverage and audited report requests. Shared server libraries remain outside scope.

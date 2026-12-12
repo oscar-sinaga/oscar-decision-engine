@@ -27,6 +27,7 @@ from app.modules.simulations.schemas import (
     ComparisonCoverage,
     DecisionShift,
     ExpectedOutcome,
+    RuleCoverage,
     SegmentImpact,
     SimulationDifference,
     SimulationEvidence,
@@ -407,6 +408,14 @@ async def run_batch_simulation(
         for key, node in target_plan.nodes.items()
         if node.node_type.value == "CONDITION"
     }
+    # Include all resolved rules, even on branches that no case visited.
+    coverage = {
+        (node_id, rule.rule_code, rule.version): RuleCoverage(
+            node=node_id, code=rule.rule_code, version=rule.version
+        )
+        for node_id, node in target_plan.nodes.items()
+        for rule in node.rules
+    }
     target_results: list[SimulationOutcome] = []
     active_results: list[SimulationOutcome] = []
     paired_results: list[SimulationOutcome] = []
@@ -422,6 +431,10 @@ async def run_batch_simulation(
         target = _outcome(target_plan, target_result)
         target_results.append(target)
         for step in target_result.step_results:
+            for event in step.get("rule_results", []):
+                entry = coverage[step["node_key"], event["rule_code"], event["version"]]
+                entry.evaluated += 1
+                entry.matched += int(event["matched"])
             if step.get("taken_edge") is not None:
                 branch_coverage[step["node_key"]][step["taken_edge"]] += 1
         scenario = expectations.get(index)
@@ -471,6 +484,8 @@ async def run_batch_simulation(
             changed_cases.append(
                 ChangedCase(
                     record_index=index,
+                    active_reasons=active.reason_codes,
+                    target_reasons=target.reason_codes,
                     active_decision=active.decision,
                     target_decision=target.decision,
                     changed_fields=[difference.field for difference in differences],
@@ -544,6 +559,7 @@ async def run_batch_simulation(
         ),
         baselines=baselines,
         changed_cases=changed_cases,
+        rule_coverage=list(coverage.values()),
         branch_coverage={key: dict(counts) for key, counts in branch_coverage.items()},
         evidence=check.summary(),
     )

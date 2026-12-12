@@ -2,7 +2,7 @@
 	import { appPath } from '$lib/app-path';
 	import { page } from '$app/state';
 
-	import { api, ApiError } from '$lib/api/client';
+	import { api } from '$lib/api/client';
 	import type { BatchSimulationResponse, Strategy, StrategyVersion } from '$lib/api/types';
 	import ErrorNote from '$lib/components/ErrorNote.svelte';
 	import { formatPercent } from '$lib/format';
@@ -45,8 +45,19 @@
 		}
 	];
 
-	type ScenarioType = 'NORMAL' | 'BOUNDARY' | 'NEGATIVE';
-	type ScenarioInput = { decision: string; scenarioType: ScenarioType };
+	import BatchFiles from '$lib/components/BatchFiles.svelte';
+	import BatchImpact from '$lib/components/BatchImpact.svelte';
+	import {
+		type ScenarioType,
+		type ScenarioInput,
+		type Scenarios,
+		type Application,
+		validateRows,
+		caseKey,
+		adjusted,
+		parameters,
+		expectations
+	} from '$lib/batch';
 	type VersionOption = { label: string; id: string; strategyId: string };
 	const PAGE_SIZE = 20;
 	let versions = $state<VersionOption[]>([]);
@@ -54,21 +65,50 @@
 	let strategyVersionId = $state('');
 	let compare = $state(true);
 	let payloadText = $state(JSON.stringify(SAMPLE_POPULATION, null, 2));
-	let result = $state<BatchSimulationResponse | null>(null);
+	let scenarios = $state<Scenarios>({});
+	let completed = $state.raw<BatchSimulationResponse | null>(null);
+	let original = $state.raw<BatchSimulationResponse | null>(null);
+	let stamp = $state('');
+	let field = $state(parameters[0]);
+	let percent = $state(0);
+	const fingerprint = $derived(
+		JSON.stringify([
+			payloadText,
+			strategyVersionId,
+			simulationName,
+			compare,
+			field,
+			percent,
+			scenarios
+		])
+	);
+	const result = $derived(stamp === fingerprint ? completed : null);
+	const change = $derived(
+		percent ? field + ' ' + (percent > 0 ? '+' : '') + percent + '%' : 'None'
+	);
 	let error = $state<unknown>(null);
 	let running = $state(false);
-	let scenarios = $state<Record<number, ScenarioInput>>({});
 	let scenarioPage = $state(0);
 	let shownChanges = $state(PAGE_SIZE);
 	let resultVersion = $state<VersionOption | null>(null);
-	const population = $derived.by((): unknown[] => {
+	const source = $derived.by(() => {
 		try {
-			const parsed: unknown = JSON.parse(payloadText);
-			return Array.isArray(parsed) ? parsed : [];
-		} catch {
-			return [];
+			return { rows: validateRows(JSON.parse(payloadText)), issue: '' };
+		} catch (e) {
+			return {
+				rows: [],
+				issue: e instanceof SyntaxError ? 'Enter a valid JSON array.' : (e as Error).message
+			};
 		}
 	});
+	const population = $derived(source.rows);
+	function replace(rows: Application[], items: Scenarios) {
+		payloadText = JSON.stringify(rows, null, 2);
+		scenarios = items;
+		scenarioPage = 0;
+		percent = 0;
+		error = null;
+	}
 	const scenarioStart = $derived(
 		Math.min(
 			scenarioPage * PAGE_SIZE,
@@ -77,8 +117,11 @@
 	);
 
 	function patchScenario(index: number, patch: Partial<ScenarioInput>) {
-		const current = scenarios[index] ?? { decision: '', scenarioType: 'NORMAL' };
-		scenarios[index] = { ...current, ...patch };
+		const current = scenarios[caseKey(population[index])] ?? {
+			decision: '',
+			scenarioType: 'NORMAL'
+		};
+		scenarios[caseKey(population[index])] = { ...current, ...patch };
 	}
 
 	function explainExclusion(reason: string) {
@@ -121,31 +164,44 @@
 
 	async function run() {
 		error = null;
-		result = null;
+		completed = null;
+		original = null;
+		const requestStamp = fingerprint;
 		shownChanges = PAGE_SIZE;
 		running = true;
 		const selected = versions.find((version) => version.id === strategyVersionId) ?? null;
 		try {
-			result = await api<BatchSimulationResponse>('/v1/simulations/batch', {
-				body: {
-					simulation_name: simulationName,
-					strategy_version_id: strategyVersionId,
-					application_payloads: JSON.parse(payloadText),
-					compare_with_active: compare,
-					expectations: Object.entries(scenarios)
-						.filter(([index, item]) => Number(index) < population.length && item.decision)
-						.map(([index, item]) => ({
-							record_index: Number(index),
-							scenario_type: item.scenarioType,
-							expected: { decision: item.decision }
-						}))
-				}
-			});
+			const experiment = percent !== 0;
+			const targetRows = experiment ? adjusted(population, field, percent) : population;
+			const common = {
+				simulation_name: simulationName,
+				strategy_version_id: strategyVersionId,
+				compare_with_active: compare,
+				as_of: new Date().toISOString()
+			};
+			const request = (rows: Application[], baseline = false) =>
+				api<BatchSimulationResponse>('/v1/simulations/batch', {
+					body: {
+						...common,
+						application_payloads: rows,
+						compare_with_active: baseline ? false : common.compare_with_active,
+						expectations: experiment ? [] : expectations(rows, scenarios)
+					}
+				});
+			const before = experiment ? await request(population, true) : null;
+			const after = await request(targetRows);
+			if (requestStamp !== fingerprint) {
+				toast.error('Inputs changed. Run again to see current results.');
+				return;
+			}
+			stamp = requestStamp;
+			original = before;
+			completed = after;
 			resultVersion = selected;
 			toast.success('Policy impact analysis completed');
 		} catch (err) {
-			error = err instanceof ApiError ? err : new Error('Invalid JSON population');
-			toast.error(err instanceof ApiError ? err.message : 'Policy impact analysis failed');
+			error = err instanceof Error ? err : new Error('Invalid JSON population');
+			toast.error(err instanceof Error ? err.message : 'Policy impact analysis failed');
 		} finally {
 			running = false;
 		}
@@ -185,8 +241,10 @@
 				<h2 class="text-sm font-semibold text-text">Population</h2>
 				<span class="font-mono text-[10px] text-text-faint">JSON array</span>
 			</div>
+			<BatchFiles sample={SAMPLE_POPULATION} rows={population} {scenarios} {replace} />
+			{#if source.issue}<p role="alert" class="mb-2 text-xs text-red-600">{source.issue}</p>{/if}
 			<textarea
-				class="h-[30rem] w-full rounded-control border border-border bg-surface-sunken p-3 font-mono text-xs text-text"
+				class="h-56 w-full rounded-control border border-border bg-surface-sunken p-3 font-mono text-xs text-text"
 				bind:value={payloadText}
 				aria-label="Synthetic application population"
 				data-testid="batch-payload"></textarea>
@@ -194,7 +252,8 @@
 				<details class="mt-3 rounded-control border border-border p-3">
 					<summary class="cursor-pointer text-sm font-semibold">Expected decisions</summary>
 					<p class="my-2 text-xs text-text-muted">
-						For approval evidence, set the expected decision for each row.
+						Expectations follow the application ID on reorder. After editing a case, confirm its
+						expectation again.
 					</p>
 					{#each population.slice(scenarioStart, scenarioStart + PAGE_SIZE) as application, offset (scenarioStart + offset)}
 						{@const index = scenarioStart + offset}
@@ -208,7 +267,7 @@
 							<select
 								aria-label={`Scenario type for row ${index + 1}`}
 								class="rounded-control border-border text-xs"
-								value={scenarios[index]?.scenarioType ?? 'NORMAL'}
+								value={scenarios[caseKey(population[index])]?.scenarioType ?? 'NORMAL'}
 								onchange={(event) =>
 									patchScenario(index, {
 										scenarioType: event.currentTarget.value as ScenarioType
@@ -221,7 +280,7 @@
 							<select
 								aria-label={`Expected decision for row ${index + 1}`}
 								class="rounded-control border-border text-xs"
-								value={scenarios[index]?.decision ?? ''}
+								value={scenarios[caseKey(population[index])]?.decision ?? ''}
 								onchange={(event) => patchScenario(index, { decision: event.currentTarget.value })}
 							>
 								<option value="">Choose decision</option>
@@ -251,6 +310,30 @@
 			{/if}
 		</section>
 		<section class="rounded-card border border-border bg-surface p-4 shadow-card">
+			<h2 class="mb-2 text-sm font-semibold">What-if analysis</h2>
+			<div class="mb-4 flex flex-wrap items-end gap-2 text-xs">
+				<label
+					>Input<select
+						class="mt-1 block w-full rounded-control bg-surface-sunken p-2"
+						bind:value={field}
+						>{#each parameters as key (key)}<option value={key}>{key}</option>{/each}</select
+					></label
+				>
+				<label
+					>Change (%)<input
+						class="mt-1 block w-24 rounded-control bg-surface-sunken p-2"
+						type="number"
+						min="-100"
+						max="1000"
+						bind:value={percent}
+					/></label
+				>
+				<Button size="sm" variant="outline" onclick={() => (percent = 0)}>Reset</Button>
+				{#if percent !== 0}<p>
+						Runs the candidate twice, before and after changing this input across all cases.
+						Original inputs are preserved. Expectations are skipped for this experiment.
+					</p>{/if}
+			</div>
 			<h2 class="mb-3 text-sm font-semibold text-text">Run configuration</h2>
 			<div class="space-y-3">
 				<label class="block text-xs font-medium text-text-muted"
@@ -272,7 +355,10 @@
 				><button
 					class="rounded-control bg-primary-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
 					onclick={run}
-					disabled={running || !strategyVersionId}
+					disabled={running ||
+						!strategyVersionId ||
+						!population.length ||
+						!Number.isFinite(percent)}
 					data-testid="run-batch">{running ? 'Running…' : 'Run policy impact analysis'}</button
 				>
 			</div>
@@ -345,7 +431,7 @@
 						)}
 					</p>
 				{/if}
-				{#if result.decision_shifts.length}<div
+				<BatchImpact {result} {original} {change} />{#if result.decision_shifts.length}<div
 						class="mt-5 overflow-hidden rounded-card border border-border"
 					>
 						<table class="w-full text-xs">

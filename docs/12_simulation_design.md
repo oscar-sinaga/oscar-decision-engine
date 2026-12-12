@@ -126,3 +126,8 @@ Simulation page should provide sample templates:
 - Simulation execution and export create business audit events.
 - Simulation trace is clearly marked `SIMULATION` and cannot be mistaken for production evidence.
 - No raw customer PII may appear in batch export or logs; use synthetic/masked data.
+
+
+## Batch workbench · 2026-12-13
+
+The workbench binds expected outcomes to an application ID and its original contents. Reordering retains expectations. Edits invalidate them. What-if evaluates the same candidate at a shared as_of on original and adjusted applications without expectations. The second run may compare against active policy on the adjusted population. Coverage counts evaluations and matches per resolved rule version and node, including skipped rules with zero evaluations.

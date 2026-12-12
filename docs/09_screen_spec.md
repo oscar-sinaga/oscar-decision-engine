@@ -321,3 +321,8 @@ Raw technical logs remain restricted to engineering/operations tooling and must 
 - Admin provides Approvals, Users, and Roles tabs, including maker-checker reason dialogs, simulation evidence, user-role editing, and a role-permission matrix.
 - Interactive elements receive visible keyboard focus; sortable headers expose `aria-sort`; clickable table rows support Enter/Space; table headings use column scope; icon-only buttons have accessible labels; dialogs inherit focus trapping from bits-ui.
 - Existing routes, query parameters, permissions, API calls, and test identifiers are preserved.
+
+
+## Batch workbench · 2026-12-13
+
+Simulations → Batch supports CSV, Excel, encrypted case files, input percentage scenarios, a paired movement chart, filtered rule coverage and Excel or print reports. See user-guide/07_simulations.md.

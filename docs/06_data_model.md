@@ -351,3 +351,8 @@ Phase 3 is represented by Alembic migrations `8f3c2a1b7d04` (rule model/catalog 
 - Each execution step records `node_key`; CONDITION entries also record `condition_result` and `taken_edge`.
 - Strategy trace metadata records `execution: "GRAPH"`.
 - A masked top-level `outputs` snapshot captures governed values produced by rules and tables without exposing denied PII keys.
+
+
+## Batch workbench · 2026-12-13
+
+The existing simulation result JSON also contains per-node rule coverage and reason codes for changed cases. Audit events record report requests. No new tables or migration. Encrypted scenario files stay with their owner.

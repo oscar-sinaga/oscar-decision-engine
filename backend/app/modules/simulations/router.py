@@ -1,12 +1,13 @@
 """Simulation API routes (docs/07 §4)."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.modules.audit.service import record_audit_event
 from app.modules.auth.dependencies import require_permission
 from app.modules.auth.models import User
 from app.modules.auth.permissions import Permissions
@@ -107,3 +108,28 @@ async def get_simulation(
         trace=redact(result.trace_json) if result else {},
         differences=redact(result.difference_json) if result else None,
     )
+
+
+@router.post("/{simulation_id}/exports")
+async def record_export(
+    simulation_id: str,
+    format: Literal["xlsx", "pdf"],
+    session: Session,
+    user: User = require_permission(Permissions.SIMULATION_VIEW),
+) -> dict[str, str]:
+    simulation = await session.scalar(
+        select(Simulation).where(Simulation.simulation_id == simulation_id)
+    )
+    if simulation is None:
+        raise NotFoundError("Simulation not found")
+    record_audit_event(
+        session,
+        event_type="SIMULATION_EXPORT_REQUESTED",
+        entity_type="SIMULATION",
+        entity_id=simulation.simulation_id,
+        action="EXPORT_REPORT",
+        actor=user,
+        metadata={"format": format},
+    )
+    await session.commit()
+    return {"simulation_id": simulation.simulation_id}

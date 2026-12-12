@@ -48,6 +48,17 @@ async def test_batch_aggregates_population(db_client: AsyncClient) -> None:
     body = response.json()
     assert body["mode"] == "SIMULATION"
     assert body["total_records"] == 4
+    coverage = body["rule_coverage"]
+    assert coverage and any(rule["matched"] for rule in coverage)
+    assert all(0 <= rule["matched"] <= rule["evaluated"] <= 4 for rule in coverage)
+    assert (
+        await db_client.post(
+            f"/v1/simulations/{body['simulation_id']}/exports?format=xlsx", headers=analyst
+        )
+    ).status_code == 200
+    assert (
+        await db_client.post(f"/v1/simulations/{body['simulation_id']}/exports?format=pdf")
+    ).status_code in {401, 403}
     counts = body["target"]["decision_counts"]
     assert counts.get("APPROVE_WITH_CONDITION") == 1
     assert counts.get("REJECT") == 1
@@ -172,3 +183,25 @@ async def test_batch_uses_a_paired_population_for_impact(db_client: AsyncClient)
     assert saved.status_code == 200, saved.text
     assert saved.json()["result"]["segment_impact"] == result["segment_impact"]
     assert saved.json()["result"]["baselines"][0]["strategy_version_id"] == version_id
+
+
+async def test_wrong_case_order_is_rejected(db_client: AsyncClient) -> None:
+    analyst = await login(db_client, "riskanalyst")
+    version = await _active_leaseback_version_id(db_client, analyst)
+    response = await db_client.post(
+        "/v1/simulations/batch",
+        headers=analyst,
+        json={
+            "strategy_version_id": version,
+            "application_payloads": [lease_back_motor_payload()],
+            "expectations": [
+                {
+                    "record_index": 0,
+                    "application_id": "different",
+                    "scenario_type": "NORMAL",
+                    "expected": {"decision": "APPROVE"},
+                }
+            ],
+        },
+    )
+    assert response.status_code == 422

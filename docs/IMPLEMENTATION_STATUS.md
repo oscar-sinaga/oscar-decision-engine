@@ -153,3 +153,8 @@ instruction authorizes normal commit/push synchronization of these changes.
 - Bukti persetujuan memeriksa konteks, ekspektasi, dan fingerprint. Batch menyimpan pembanding, cakupan pasangan, perbedaan kasus, dan cakupan cabang.
 - Canvas menyediakan jalur simulasi, pencarian dan fokus langkah, undo/redo, penyisipan dan sambungan tanpa drag. Inbox pemeriksa dan detail bukti dapat diakses melalui izin per peran.
 - Editor rule set dan scorecard menggunakan API versi yang sudah tersedia. Tabel memberi nama eksplisit pada prioritas baris OSCAR dan menyediakan mode Unique.
+
+
+## Batch workbench · 2026-12-13
+
+Batch imports, case identity checks, file-based scenario library, what-if simulation, policy impact chart, rule coverage and audited Excel and printable PDF reports implemented. Details in user-guide/07_simulations.md.

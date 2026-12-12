@@ -62,3 +62,12 @@ Usulannya menurunkan ambang DTI dari 0.45 menjadi 0.42.
 ## 7.6 Siapa memakainya
 
 Risk Policy Analyst menjalankannya hampir setiap menyiapkan perubahan. Risk Manager membacanya saat menyetujui. Data scientist memakainya sebagai backtest untuk usulan cutoff dan band, karena pertanyaannya memang sama, siapa yang bertukar nasib bila kebijakan berubah.
+
+## Menguji sekumpulan kasus dari Excel atau CSV
+
+1. Di **Simulations → Batch**, unduh **CSV template**. Isi data sintetis dengan maksimal 5.000 baris. Gunakan ID unik bertipe teks, angka tanpa pemisah ribuan dan TRUE atau FALSE untuk nilai logika. Gunakan nama kolom bertitik seperti `applicant.age`. Excel membaca lembar pertama .xlsx, maksimal 128 kolom. Tempel rumus sebagai nilai dahulu.
+2. Impor berkas. Data baru menggantikan isi editor. Periksa **Expected decisions** atau tambahkan kolom `expected_decision` dan `scenario_type` (NORMAL, NEGATIVE atau BOUNDARY). Mengurutkan ulang JSON mempertahankan ekspektasi tiap ID. Setelah mengedit isi kasus, tetapkan ulang ekspektasinya.
+3. Di **Scenario library** beri nama kumpulan kasus dan masukkan frasa sandi minimal 12 karakter. Simpan .cases di tempat privat. Untuk membukanya, masukkan frasa yang sama sebelum mengimpor. Frasa yang hilang tidak bisa dipulihkan. Berkas berisi kasus asli dan ekspektasinya. Pilih versi kebijakan lagi setelah memuat.
+4. Pilih kandidat dan jalankan analisis. **What-if** dengan perubahan selain nol menjalankan dua simulasi pada versi kandidat yang sama. Contohnya kenaikan nilai pinjaman 10%. Nilai dibulatkan ke satuan terdekat. Ekspektasi dilewati untuk kedua simulasi. Reset ke 0 untuk menjalankan pengujian ekspektasi.
+5. Baca perubahan persetujuan seluruh populasi secara terpisah dari diagram perpindahan kebijakan. Diagram hanya menghitung kasus yang memiliki pembanding aktif. **Untested** berarti aturan belum dievaluasi. **Matched** nol dapat terjadi saat aturan dievaluasi tetapi kondisi tidak terpenuhi.
+6. Pilih **Export Excel** atau **Print / Save PDF** lalu pilih Simpan sebagai PDF di dialog cetak. Laporan memuat nomor baris, perpindahan, kode alasan serta aturan. Permintaan ekspor dicatat di audit.

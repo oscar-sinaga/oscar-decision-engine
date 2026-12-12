@@ -484,3 +484,8 @@ The existing `/v1/decision-tables` version endpoints remain the contract for the
   payload is stored in the fingerprint.
 - Production and simulation traces redact sensitive dynamic keys/feature values. Redaction is
   intentionally irreversible; preserved traces may no longer support replay of sensitive inputs.
+
+
+## Batch workbench · 2026-12-13
+
+Each batch expectation can include application_id. When supplied, every expectation must match its record_index and all application IDs must be unique. Legacy requests without identifiers retain index semantics. Responses include rule_coverage (node, code, version, evaluated, matched) plus active_reasons and target_reasons for each changed case. POST /v1/simulations/{simulation_id}/exports?format=xlsx or pdf requires SIMULATION_VIEW and records SIMULATION_EXPORT_REQUESTED. The browser renders the file. A request is not evidence of a completed download.

@@ -29,6 +29,7 @@ class SimulationEvidence(BaseModel):
 
 
 class ScenarioExpectation(BaseModel):
+    application_id: str | None = Field(default=None, max_length=100)
     model_config = ConfigDict(extra="forbid")
 
     record_index: int = Field(ge=0, lt=5000)
@@ -97,6 +98,12 @@ class BatchSimulationRequest(BaseModel):
             index >= len(self.application_payloads) for index in indices
         ):
             raise ValueError("Expectations must each reference a distinct application row")
+        if any(case.application_id is not None for case in self.expectations):
+            ids = [row.application_id for row in self.application_payloads]
+            if len(set(ids)) != len(ids) or any(
+                case.application_id != ids[case.record_index] for case in self.expectations
+            ):
+                raise ValueError("Every expectation must match its unique application")
         return self
 
 
@@ -142,7 +149,17 @@ class BaselineReference(BaseModel):
     paired_count: int
 
 
+class RuleCoverage(BaseModel):
+    node: str
+    code: str
+    version: int
+    evaluated: int = 0
+    matched: int = 0
+
+
 class ChangedCase(BaseModel):
+    target_reasons: list[str] = Field(default_factory=list)
+    active_reasons: list[str] = Field(default_factory=list)
     record_index: int
     active_decision: str
     target_decision: str
@@ -164,6 +181,7 @@ class BatchSimulationResponse(BaseModel):
     comparison: ComparisonCoverage
     baselines: list[BaselineReference] = []
     changed_cases: list[ChangedCase] = []
+    rule_coverage: list[RuleCoverage] = Field(default_factory=list)
     branch_coverage: dict[str, dict[str, int]] = Field(default_factory=dict)
     evidence: SimulationEvidence
 

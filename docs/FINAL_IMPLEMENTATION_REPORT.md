@@ -278,3 +278,8 @@ instruction authorizes normal commit/push synchronization of these changes.
 Perubahan ini mengimplementasikan [rencana review](REVIEW_DECISION_ENGINE_2026_11_30.md). Panduan operasional tersedia di [panduan strategi dan canvas](user-guide/06_strategies_canvas.md). Migrasi telah diuji pada PostgreSQL yang diisi oleh image sebelumnya. Revisi mengubah perilaku saat kalkulasi wajib gagal pada strategi motor contoh dan memberi identitas replay pada keputusan baru.
 
 Verifikasi lokal pada PostgreSQL 17 dan container terisolasi mencakup 394 tes backend, Ruff, mypy, 47 tes unit frontend, ESLint untuk file yang diubah dan Svelte Check. Ketiga belas skenario browser lulus pada build dengan prefix aplikasi Tencent, memakai proxy dan database uji. Alur canvas 400 px menguji simpan ulang LTV, undo dan redo, simulasi, submit, dan akses bukti oleh Risk Manager.
+
+
+## Batch workbench · 2026-12-13
+
+Batch analysis now supports tabular import, encrypted reusable case sets, input scenarios, policy movements and coverage. Export actions record an audit request. Reports use row numbers and policy codes, excluding customer identifiers. The data model is backward compatible. No database upgrade required.

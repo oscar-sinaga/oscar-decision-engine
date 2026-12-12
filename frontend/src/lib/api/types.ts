@@ -311,6 +311,13 @@ export interface StrategyAggregate {
 }
 
 export interface BatchSimulationResponse {
+	rule_coverage: {
+		node: string;
+		code: string;
+		version: number;
+		evaluated: number;
+		matched: number;
+	}[];
 	simulation_id: string;
 	mode: string;
 	total_records: number;
@@ -332,6 +339,8 @@ export interface BatchSimulationResponse {
 		paired_count: number;
 	}[];
 	changed_cases: {
+		active_reasons: string[];
+		target_reasons: string[];
 		record_index: number;
 		active_decision: string;
 		target_decision: string;

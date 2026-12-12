@@ -241,3 +241,8 @@ Paket kebijakan menyimpan graph yang dapat dijalankan beserta definisi komponen 
 Untuk konfigurasi motor contoh, kalkulasi DTI, LTV, dan usia agunan diperlakukan sebagai kalkulasi wajib. Kegagalan mengalihkan aplikasi ke pemeriksaan manual. Versi strategi lain tetap menentukan kalkulasi wajib dan tindakan kesalahan melalui konfigurasi.
 
 Hit policy prioritas baris OSCAR mengurutkan angka prioritas, dengan urutan baris sebagai pemutus seri. Unique mendeteksi lebih dari satu kecocokan saat eksekusi. Tampilan dependensi mengadopsi konsep kebutuhan informasi DMN. Bahasa ekspresi dan format graph mengikuti kontrak OSCAR.
+
+
+## Batch workbench · 2026-12-13
+
+Keep reusable synthetic scenarios in user-held, passphrase-encrypted .cases files (AES-GCM with random salt and IV, PBKDF2-SHA256). Do not cache cases in browser storage. Report output omits payloads and customer identifiers. Use the existing simulation endpoint twice for input stress tests. No external services or schema migrations.
