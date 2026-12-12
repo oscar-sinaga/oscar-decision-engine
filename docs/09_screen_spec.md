@@ -326,3 +326,4 @@ Raw technical logs remain restricted to engineering/operations tooling and must 
 ## Batch workbench · 2026-12-13
 
 Simulations → Batch supports CSV, Excel, encrypted case files, input percentage scenarios, a paired movement chart, filtered rule coverage and Excel or print reports. See user-guide/07_simulations.md.
+Small screens scroll wide tables within their panel.

@@ -234,8 +234,8 @@
 		href={appPath(`/simulations/batch`)}>Batch</a
 	>
 </nav>
-<div class="grid gap-4 xl:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
-	<div class="space-y-4">
+<div class="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]">
+	<div class="min-w-0 space-y-4 overflow-x-auto [overflow-wrap:anywhere]">
 		<section class="rounded-card border border-border bg-surface p-4 shadow-card">
 			<div class="mb-2 flex items-center justify-between">
 				<h2 class="text-sm font-semibold text-text">Population</h2>
@@ -365,7 +365,7 @@
 			{#if error}<div class="mt-3"><ErrorNote {error} /></div>{/if}
 		</section>
 	</div>
-	<div class="space-y-4">
+	<div class="min-w-0 space-y-4 overflow-x-auto [overflow-wrap:anywhere]">
 		{#if result}<section
 				class="rounded-card border border-border bg-surface p-5 shadow-card"
 				data-testid="batch-result"
